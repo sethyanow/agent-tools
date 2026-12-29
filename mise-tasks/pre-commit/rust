@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+#MISE description="Check the staged Rust files"
+# rustfmt has no stable ignore list, so the agent folders are excluded here.
+staged() {
+  files=()
+  while IFS= read -r -d '' file; do files+=("$file"); done < <(git diff --cached --name-only -z --diff-filter=d -- "$@" \
+    ':!.agent' ':!.agents' ':!.claude' ':!.codex' ':!.continue' ':!.cursor' ':!.gemini' ':!.opencode' ':!.pi' ':!.roo' ':!.windsurf')
+}
+manifests=('Cargo.toml' '*/Cargo.toml' 'Cargo.lock')
+failed=0
+staged '*.rs'
+# rustfmt reads each file on stdin so it skips child modules that are not staged.
+# On stdin, --check exits 0 even when it prints a diff, so the output is compared instead.
+for file in "${files[@]}"; do
+  if ! formatted=$(rustfmt --emit stdout --config-path rustfmt.toml < "$file"); then
+    failed=1
+    continue
+  fi
+  if ! printf '%s\n' "$formatted" | cmp -s -- "$file" -; then
+    printf 'Format %s with mise run format\n' "$file" >&2
+    failed=1
+  fi
+done
+staged '*.rs' "${manifests[@]}"
+if [ ${#files[@]} -gt 0 ]; then
+  mise run lint:source || failed=1
+fi
+staged "${manifests[@]}" 'deny.toml'
+if [ ${#files[@]} -gt 0 ]; then
+  mise run lint:dependencies || failed=1
+fi
+exit "$failed"

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+#MISE description="Apply formatting with rustfmt"
+cargo fmt --all
