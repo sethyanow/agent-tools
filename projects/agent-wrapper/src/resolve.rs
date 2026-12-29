@@ -359,28 +359,36 @@ fn show_profile(
     if json {
         return json_output(&dry_run);
     }
-    let mut lines = if profile.clean {
-        let inherits_path =
-            plan.env.contains_key(OsStr::new("PATH")) && !profile.env.contains_key("PATH");
-        vec![clean_command_line(&dry_run, inherits_path)?]
-    } else {
-        export_lines(&dry_run)
-    };
-    if let Some(parent) = dry_run.extends {
-        lines.push(String::new());
-        lines.push(format!("# extends: {parent}"));
+    if let Some(name) = dry_run
+        .env
+        .keys()
+        .find(|name| !shell::is_variable_name(name))
+    {
+        return Err(show_error(&format!(
+            "'{name}' is not a portable variable name"
+        )));
     }
-    Ok(Outcome::Output(lines.join("\n")))
+    if !profile.clean {
+        return Ok(Outcome::Output(export_script(&dry_run)));
+    }
+    let inherits_path =
+        plan.env.contains_key(OsStr::new("PATH")) && !profile.env.contains_key("PATH");
+    clean_command_line(&dry_run, inherits_path).map(Outcome::Output)
+}
+
+fn show_error(reason: &str) -> Outcome {
+    usage_error(format!(
+        "cannot show this launch as a shell command: {reason}\n\
+         use `show --json` to see the launch"
+    ))
 }
 
 fn clean_command_line(dry_run: &DryRun, inherits_path: bool) -> Result<String, Outcome> {
     // `env` takes every word with a `=` before the command as a variable, and
     // has no way to mark where the command starts.
     if dry_run.command.contains('=') {
-        return Err(usage_error(format!(
-            "cannot show this launch as a shell command: \
-             `env` reads '{}' as a variable because of the '='\n\
-             use `show --json` to see the launch",
+        return Err(show_error(&format!(
+            "`env` reads '{}' as a variable because of the '='",
             dry_run.command
         )));
     }
@@ -398,7 +406,7 @@ fn clean_command_line(dry_run: &DryRun, inherits_path: bool) -> Result<String, O
     Ok(words.join(" "))
 }
 
-fn export_lines(dry_run: &DryRun) -> Vec<String> {
+fn export_script(dry_run: &DryRun) -> String {
     // A bare `KEY=value` line sets a shell variable that the command does not
     // inherit.
     let mut lines: Vec<String> = dry_run
@@ -407,7 +415,7 @@ fn export_lines(dry_run: &DryRun) -> Vec<String> {
         .map(|(key, value)| format!("export {key}={}", shell::quote(value)))
         .collect();
     lines.push(command_line(dry_run));
-    lines
+    lines.join("\n")
 }
 
 fn command_line(dry_run: &DryRun) -> String {

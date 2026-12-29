@@ -17,13 +17,20 @@ pub fn quote(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-// The same characters as Python's `shlex.quote`.
+// Every shell reads a command word like `a=b` as an assignment, and zsh expands
+// `=ls` to the path of `ls`.
 fn is_safe(b: u8) -> bool {
     b.is_ascii_alphanumeric()
         || matches!(
             b,
-            b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-'
+            b'_' | b'@' | b'%' | b'+' | b':' | b',' | b'.' | b'/' | b'-'
         )
+}
+
+pub fn is_variable_name(s: &str) -> bool {
+    !s.starts_with(|c: char| c.is_ascii_digit())
+        && !s.is_empty()
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 #[cfg(test)]
@@ -32,9 +39,16 @@ mod tests {
 
     #[test]
     fn plain_words_are_left_unquoted() {
-        for word in ["claude", "--model", "sonnet", "a.b/c-d_e", "K=v", "1234"] {
+        for word in ["claude", "--model", "sonnet", "a.b/c-d_e", "1234"] {
             assert_eq!(quote(word), word, "{word} should pass through unquoted");
         }
+    }
+
+    #[test]
+    fn words_with_an_equals_sign_are_quoted() {
+        assert_eq!(quote("name=value"), "'name=value'");
+        assert_eq!(quote("=ls"), "'=ls'");
+        assert_eq!(quote("x:=ls"), "'x:=ls'");
     }
 
     #[test]

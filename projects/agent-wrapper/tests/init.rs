@@ -77,7 +77,7 @@ fn init_writes_a_child_profile_that_shows_its_inherited_command() {
         "glm should add its own model mapping, got:\n{stdout}"
     );
     assert!(
-        stdout.ends_with("\nclaude --model opus --effort high\n\n# extends: proxy\n"),
+        stdout.ends_with("\nclaude --model opus --effort high\n"),
         "glm should run the parent's command with its own args, got:\n{stdout}"
     );
 }
