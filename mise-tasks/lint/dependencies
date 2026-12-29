@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Check dependency licenses, bans and sources with cargo-deny"
+#MISE sources=[
+#MISE   "**/Cargo.toml",
+#MISE   "Cargo.lock",
+#MISE   "deny.toml",
+#MISE   "mise.toml",
+#MISE   "!@gitignore",
+#MISE   "!target/**",
+#MISE ]
+cargo deny --locked check licenses bans sources

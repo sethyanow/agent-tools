@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Lint with Clippy"
+#MISE env={CARGO_BUILD_WARNINGS="deny"}
+#MISE sources=[
+#MISE   "**/*.rs",
+#MISE   "**/Cargo.toml",
+#MISE   "Cargo.lock",
+#MISE   "mise.toml",
+#MISE   "!@gitignore",
+#MISE   "!target/**",
+#MISE ]
+cargo clippy --workspace --all-targets --locked

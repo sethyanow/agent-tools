@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Check formatting with rustfmt"
+#MISE sources=[
+#MISE   "**/*.rs",
+#MISE   "**/Cargo.toml",
+#MISE   "rustfmt.toml",
+#MISE   "mise.toml",
+#MISE   "!@gitignore",
+#MISE   "!target/**",
+#MISE ]
+cargo fmt --all --check
