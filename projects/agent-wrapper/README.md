@@ -53,7 +53,8 @@ The example that `init` writes describes every field. These rules are easy to mi
 
 - The config is `$XDG_CONFIG_HOME/agent-wrapper/config.yaml`, or `~/.config/agent-wrapper/config.yaml`. `--config <PATH>` reads another file.
 - `env` goes on top of your environment, and the profile wins.
-- `clean: true` starts the agent with only the profile's `env`. The agent does not get your `PATH`.
+- `clean: true` starts the agent with only your `PATH` and the profile's `env`.
+- A `PATH` in `env` replaces yours, and the command is looked up on it.
 - `--clean` and `--no-clean` override `clean` for one launch. Like every wrapper flag, they go before the profile name.
 - `extends` names one parent, which cannot extend another profile.
 - A child's `env` adds to its parent's. Its `args` replace the parent's list, and `append_args` adds to that list.

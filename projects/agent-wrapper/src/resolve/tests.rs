@@ -1,12 +1,9 @@
 use std::ffi::{OsStr, OsString};
-use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use agent_wrapper::{Config, ConfigError, LaunchPlan};
 use serde_json::{Value, json};
-use tempfile::TempDir;
 
 use super::Outcome;
 
@@ -23,28 +20,6 @@ fn resolve(
             })?
             .parse::<Config>()
     })
-}
-
-struct OnPath {
-    dir: TempDir,
-    command: String,
-}
-
-impl OnPath {
-    fn new(name: &str) -> Self {
-        let dir = TempDir::new().unwrap();
-        let command = dir.path().join(name);
-        fs::write(&command, "").unwrap();
-        fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
-        Self {
-            command: command.to_str().unwrap().to_string(),
-            dir,
-        }
-    }
-
-    fn path(&self) -> &str {
-        self.dir.path().to_str().unwrap()
-    }
 }
 
 fn argv(items: &[&str]) -> Vec<OsString> {
@@ -505,43 +480,6 @@ fn clean_fixture(_: &Path) -> Result<String, io::Error> {
 }
 
 #[test]
-fn clean_profile_launches_with_only_declared_env_and_resolved_binary() {
-    let on_path = OnPath::new("helper");
-    let outcome = resolve(
-        argv(&["agent-wrapper", "cleaned"]),
-        env_of(&[("HOME", "/h"), ("PATH", on_path.path()), ("SECRET", "s")]),
-        clean_fixture,
-    );
-    let plan = expect_launch(outcome);
-    assert_eq!(plan.command, on_path.command.as_str());
-    assert_eq!(args_text(&plan), vec!["--go".to_string()]);
-    assert_eq!(
-        env_text(&plan),
-        vec![("ONLY".to_string(), "mine".to_string())]
-    );
-    assert_eq!(env_value(&plan, "HOME"), None, "parent env is wiped");
-    assert_eq!(env_value(&plan, "SECRET"), None, "parent env is wiped");
-}
-
-#[test]
-fn clean_launch_keeps_the_bare_command_when_resolution_fails() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "cleaned"]),
-        env_of(&[("HOME", "/h"), ("PATH", "/nonexistent")]),
-        clean_fixture,
-    );
-    let plan = expect_launch(outcome);
-    assert_eq!(
-        plan.command, "helper",
-        "unresolved binary keeps its bare name"
-    );
-    assert_eq!(
-        env_text(&plan),
-        vec![("ONLY".to_string(), "mine".to_string())]
-    );
-}
-
-#[test]
 fn no_clean_flag_overrides_a_clean_profile() {
     let outcome = resolve(
         argv(&["agent-wrapper", "--no-clean", "cleaned"]),
@@ -560,14 +498,12 @@ fn no_clean_flag_overrides_a_clean_profile() {
 
 #[test]
 fn clean_flag_overrides_a_non_clean_profile() {
-    let on_path = OnPath::new("helper");
     let outcome = resolve(
         argv(&["agent-wrapper", "--clean", "dirty"]),
-        env_of(&[("HOME", "/h"), ("PATH", on_path.path())]),
+        env_of(&[("HOME", "/h")]),
         clean_fixture,
     );
     let plan = expect_launch(outcome);
-    assert_eq!(plan.command, on_path.command.as_str());
     assert_eq!(
         env_value(&plan, "HOME"),
         None,
@@ -592,19 +528,57 @@ fn clean_and_no_clean_together_is_a_usage_error() {
 }
 
 #[test]
-fn show_under_clean_displays_the_resolved_binary_path() {
-    let on_path = OnPath::new("helper");
+fn show_of_a_clean_launch_is_one_env_command() {
+    for (env, rendered) in [
+        (
+            env_of(&[("HOME", "/h"), ("PATH", "/bin")]),
+            r#"env -i PATH="$PATH" ONLY=mine helper --go"#,
+        ),
+        (env_of(&[("HOME", "/h")]), "env -i ONLY=mine helper --go"),
+    ] {
+        let outcome = resolve(
+            argv(&["agent-wrapper", "show", "cleaned"]),
+            env,
+            clean_fixture,
+        );
+        assert_eq!(expect_output(outcome), rendered);
+    }
+}
+
+#[test]
+fn show_of_a_clean_launch_prints_the_profile_path() {
     let outcome = resolve(
-        argv(&["agent-wrapper", "show", "cleaned"]),
-        env_of(&[("HOME", "/h"), ("PATH", on_path.path())]),
-        clean_fixture,
+        argv(&["agent-wrapper", "show", "p"]),
+        env_of(&[("HOME", "/h"), ("PATH", "/bin")]),
+        config_text(
+            "profiles:\n  p:\n    command: helper\n    clean: true\n    \
+             env:\n      PATH: /opt/my agents\n",
+        ),
     );
-    let text = expect_output(outcome);
     assert_eq!(
-        text,
-        format!("export ONLY=mine\n{} --go", on_path.command),
-        "clean show should render the declared env then the resolved path, got:\n{text}"
+        expect_output(outcome),
+        "env -i PATH='/opt/my agents' helper"
     );
+}
+
+#[test]
+fn show_of_a_clean_launch_rejects_a_command_that_env_reads_as_a_variable() {
+    let config = config_text("profiles:\n  p:\n    command: /opt/a=b/helper\n    clean: true\n");
+    let env = || env_of(&[("HOME", "/h")]);
+
+    let shown = resolve(argv(&["agent-wrapper", "show", "p"]), env(), &config);
+    let (message, code) = expect_error(shown);
+    assert_eq!(code, 2);
+    assert!(message.contains("/opt/a=b/helper"), "{message}");
+
+    let json = resolve(
+        argv(&["agent-wrapper", "show", "--json", "p"]),
+        env(),
+        &config,
+    );
+    assert_eq!(expect_json(json)["command"], "/opt/a=b/helper");
+    let launched = resolve(argv(&["agent-wrapper", "p"]), env(), &config);
+    assert_eq!(expect_launch(launched).command, "/opt/a=b/helper");
 }
 
 #[test]
@@ -1322,26 +1296,17 @@ fn pass_through_forwards_wrapper_like_flags_to_the_child() {
 
 #[test]
 fn wrapper_flag_before_profile_applies_while_trailing_args_pass_through() {
-    let on_path = OnPath::new("helper");
     let outcome = resolve(
-        argv(&["agent-wrapper", "--clean", "cleaned", "--model", "haiku"]),
-        env_of(&[("HOME", "/h"), ("PATH", on_path.path())]),
+        argv(&["agent-wrapper", "--clean", "dirty", "--model", "haiku"]),
+        env_of(&[("HOME", "/h")]),
         clean_fixture,
     );
     let plan = expect_launch(outcome);
-    assert_eq!(
-        plan.command,
-        on_path.command.as_str(),
-        "wrapper `--clean` applied"
-    );
+    assert_eq!(env_value(&plan, "HOME"), None, "wrapper `--clean` applied");
     assert_eq!(
         args_text(&plan),
-        vec![
-            "--go".to_string(),
-            "--model".to_string(),
-            "haiku".to_string(),
-        ],
-        "trailing args forwarded after the profile's configured args"
+        vec!["--model".to_string(), "haiku".to_string()],
+        "trailing args forwarded to the agent"
     );
 }
 
@@ -1537,19 +1502,15 @@ fn show_of_an_alias_puts_inherited_args_before_the_pass_through() {
 }
 
 #[test]
-fn show_of_a_clean_child_prints_the_resolved_binary_and_parent() {
-    let on_path = OnPath::new("acme-sealed");
+fn show_of_a_clean_child_is_an_env_command_and_the_parent() {
     let outcome = resolve(
         argv(&["agent-wrapper", "show", "sealed-child"]),
-        env_of(&[("HOME", "/h"), ("PATH", on_path.path())]),
+        env_of(&[("HOME", "/h")]),
         extends_config,
     );
     assert_eq!(
         expect_output(outcome),
-        format!(
-            "export ACME_MODEL=small\n{}\n\n# extends: sealed",
-            on_path.command
-        )
+        "env -i ACME_MODEL=small acme-sealed\n\n# extends: sealed"
     );
 }
 
@@ -1557,7 +1518,7 @@ fn show_of_a_clean_child_prints_the_resolved_binary_and_parent() {
 fn a_child_of_a_clean_parent_launches_clean() {
     let outcome = resolve(
         argv(&["agent-wrapper", "sealed-child"]),
-        env_of(&[("HOME", "/h"), ("PATH", "/usr/bin"), ("SECRET", "s")]),
+        env_of(&[("HOME", "/h"), ("SECRET", "s")]),
         extends_config,
     );
     let plan = expect_launch(outcome);
@@ -2005,18 +1966,17 @@ fn show_forwards_json_after_the_first_pass_through_arg_or_separator() {
 }
 
 #[test]
-fn show_json_of_a_clean_child_has_the_resolved_binary_and_parent() {
-    let on_path = OnPath::new("acme-sealed");
+fn show_json_of_a_clean_child_has_its_own_env_command_and_parent() {
     let outcome = resolve(
         argv(&["agent-wrapper", "show", "--json", "sealed-child"]),
-        env_of(&[("HOME", "/h"), ("PATH", on_path.path())]),
+        env_of(&[("HOME", "/h"), ("PATH", "/bin")]),
         extends_config,
     );
     assert_eq!(
         expect_json(outcome),
         json!({
             "env": {"ACME_MODEL": "small"},
-            "command": on_path.command,
+            "command": "acme-sealed",
             "args": [],
             "extends": "sealed",
         })

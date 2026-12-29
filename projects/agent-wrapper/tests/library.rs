@@ -109,12 +109,28 @@ fn a_plan_adds_the_profile_env_and_the_extra_args() {
 }
 
 #[test]
-fn a_clean_plan_has_the_found_command_and_only_the_profile_env() {
+fn a_clean_plan_has_only_the_caller_path_and_the_profile_env() {
     let setup = Setup::new();
 
     let plan = setup.plan("claude-clean", &[]);
 
-    assert_eq!(plan.command, setup.claude());
+    assert_eq!(plan.command, "claude");
+    assert_eq!(
+        plan.env,
+        Env::from([
+            ("MAX_THINKING_TOKENS".into(), "4096".into()),
+            ("PATH".into(), setup.dir.path().join("bin").into()),
+        ])
+    );
+}
+
+#[test]
+fn a_clean_plan_has_no_path_when_the_caller_has_none() {
+    let mut setup = Setup::new();
+    setup.env.remove(OsStr::new("PATH"));
+
+    let plan = setup.plan("claude-clean", &[]);
+
     assert_eq!(
         plan.env,
         Env::from([("MAX_THINKING_TOKENS".into(), "4096".into())])
