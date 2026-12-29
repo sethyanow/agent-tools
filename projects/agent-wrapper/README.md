@@ -52,6 +52,8 @@ agent-wrapper replaces itself with the agent, so the exit code is the agent's ow
 The example that `init` writes describes every field. These rules are easy to miss:
 
 - The config is `$XDG_CONFIG_HOME/agent-wrapper/config.yaml`, or `~/.config/agent-wrapper/config.yaml`. `--config <PATH>` reads another file.
+- `init` creates a config that only you can read, because `env` often holds keys.
+- `init --force` keeps the permissions of a config that exists.
 - `env` goes on top of your environment, and the profile wins.
 - `clean: true` starts the agent with only your `PATH` and the profile's `env`.
 - A `PATH` in `env` replaces yours, and the command is looked up on it.

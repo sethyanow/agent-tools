@@ -1,6 +1,8 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
 
 use assert_cmd::Command;
 use tempfile::TempDir;
@@ -137,6 +139,59 @@ fn init_force_overwrites_an_existing_config() {
     assert!(
         written.contains("profiles:") && !written.contains("# old config"),
         "file should now be the template, got:\n{written}"
+    );
+}
+
+fn mode_of(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn init_creates_a_config_that_only_its_owner_can_open() {
+    for args in [&["init"][..], &["init", "--force"][..]] {
+        let dir = TempDir::new().unwrap();
+        let config_path = dir.path().join("config.yaml");
+
+        wrapper()
+            .args(["--config", config_path.to_str().unwrap()])
+            .args(args)
+            .assert()
+            .success();
+
+        assert_eq!(mode_of(&config_path), 0o600, "{args:?}");
+    }
+}
+
+#[test]
+fn init_force_keeps_the_permissions_of_an_existing_config() {
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.yaml");
+    fs::write(&config_path, "# old config\n").unwrap();
+    fs::set_permissions(&config_path, fs::Permissions::from_mode(0o640)).unwrap();
+
+    wrapper()
+        .args(["--config", config_path.to_str().unwrap(), "init", "--force"])
+        .assert()
+        .success();
+
+    assert_eq!(mode_of(&config_path), 0o640);
+}
+
+#[test]
+fn init_on_a_dangling_link_names_the_custom_config_in_its_hint() {
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.yaml");
+    symlink(dir.path().join("missing.yaml"), &config_path).unwrap();
+    let config = config_path.to_str().unwrap();
+
+    let assert = wrapper()
+        .args(["--config", config, "init"])
+        .assert()
+        .code(2);
+    let stderr = stderr_of(&assert);
+    assert!(
+        stderr.contains(&format!("`agent-wrapper --config {config} init --force`")),
+        "got: {stderr}"
     );
 }
 
