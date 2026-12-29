@@ -35,7 +35,7 @@ Launch a profile by its name. Everything after the name goes to the agent:
 $ agent-wrapper claude-fast --resume
 ```
 
-Print what a profile would run, without running it:
+Print what a profile would run, as commands you can paste into sh, bash or zsh:
 
 ```console
 $ agent-wrapper show claude-fast
@@ -43,7 +43,7 @@ export MAX_THINKING_TOKENS=4096
 claude --model haiku
 ```
 
-`agent-wrapper list` prints every profile. `agent-wrapper --help` has the other commands and flags.
+`agent-wrapper list` prints every profile with its parent. `agent-wrapper --help` has the other commands and flags.
 
 agent-wrapper replaces itself with the agent, so the exit code is the agent's own. Before that point it exits with 2 for a usage or config problem, 126 for a command that cannot run and 127 for a command that is not found.
 

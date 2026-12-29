@@ -193,38 +193,26 @@ fn show_output_is_a_runnable_script_that_does_not_launch() {
 }
 
 #[test]
-fn show_output_of_an_extending_profile_is_a_runnable_script() {
+fn show_output_runs_a_command_that_looks_like_an_assignment() {
     let dir = TempDir::new().unwrap();
-    let helper = write_executable(dir.path(), "echo-helper", ECHO_HELPER);
+    write_executable(dir.path(), "name=helper", ECHO_HELPER);
     let config_path = dir.path().join("config.yaml");
     fs::write(
         &config_path,
-        format!(
-            "profiles:\n  base:\n    command: {}\n    args: [\"a1\"]\n  \
-             child:\n    extends: base\n    env:\n      PROBE: from child\n",
-            helper.display()
-        ),
+        "profiles:\n  probe:\n    command: name=helper\n    args: [\"a1\"]\n",
     )
     .unwrap();
 
     let assert = wrapper()
-        .args(["--config", config_path.to_str().unwrap(), "show", "child"])
+        .args(["--config", config_path.to_str().unwrap(), "show", "probe"])
         .assert()
         .success();
-    let script = stdout_of(&assert);
-    assert!(
-        script.ends_with("\n\n# extends: base\n"),
-        "the parent line must be a comment, got:\n{script}"
-    );
-
-    let ran = Command::new("sh").arg("-c").arg(&script).assert().success();
-    let ran_stdout = stdout_of(&ran);
-    for needle in ["ARG:a1\n", "PROBE=from child\n"] {
-        assert!(
-            ran_stdout.contains(needle),
-            "the pasted script should reproduce the launch, missing {needle:?}: {ran_stdout}"
-        );
-    }
+    let ran = Command::new("/bin/sh")
+        .args(["-c", &stdout_of(&assert)])
+        .env("PATH", dir.path())
+        .assert()
+        .success();
+    assert_eq!(stdout_of(&ran), "ARG:a1\nPROBE=\n");
 }
 
 const CLEAN_HELPER: &str = r#"#!/bin/sh

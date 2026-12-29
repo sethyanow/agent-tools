@@ -1165,6 +1165,31 @@ fn show_of_a_minimal_profile_is_just_the_command() {
 }
 
 #[test]
+fn show_rejects_a_variable_name_that_is_not_portable() {
+    for name in ["my-key", "1ST", "A; tool B", "-x", ""] {
+        let config =
+            format!("profiles:\n  p:\n    command: tool\n    env:\n      {name:?}: hunter2\n");
+        let run = |words: &[&str]| {
+            resolve(argv(words), env_of(&[("HOME", "/h")]), |_: &Path| {
+                Ok(config.clone())
+            })
+        };
+
+        for mode in ["--clean", "--no-clean"] {
+            let (message, code) = expect_error(run(&["agent-wrapper", mode, "show", "p"]));
+            assert_eq!(code, 2);
+            assert!(message.contains(&format!("'{name}'")), "{message}");
+            assert!(!message.contains("hunter2"), "{message}");
+        }
+
+        let shown = expect_json(run(&["agent-wrapper", "show", "--json", "p"]));
+        assert_eq!(shown["env"], json!({name: "hunter2"}));
+        let plan = expect_launch(run(&["agent-wrapper", "p"]));
+        assert_eq!(env_value(&plan, name), Some("hunter2"));
+    }
+}
+
+#[test]
 fn show_does_not_leak_inherited_environment() {
     let outcome = resolve(
         argv(&["agent-wrapper", "show", "bare"]),
@@ -1436,20 +1461,6 @@ fn launching_a_child_uses_the_resolved_command_args_and_env() {
 }
 
 #[test]
-fn show_of_a_parent_has_no_extends_suffix() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "show", "base"]),
-        env_of(&[("HOME", "/h")]),
-        extends_config,
-    );
-    assert_eq!(
-        expect_output(outcome),
-        "export ACME_ENDPOINT=http://localhost:9000\nexport ACME_MODEL=small\n\
-         acme-agent --mode fast --yes"
-    );
-}
-
-#[test]
 fn show_of_a_child_renders_the_resolved_env_and_command() {
     let outcome = resolve(
         argv(&["agent-wrapper", "show", "careful"]),
@@ -1460,7 +1471,7 @@ fn show_of_a_child_renders_the_resolved_env_and_command() {
     assert_eq!(
         text,
         "export ACME_ENDPOINT=http://localhost:9000\nexport ACME_MODEL=large\n\
-         acme-agent --mode careful\n\n# extends: base",
+         acme-agent --mode careful",
         "show should render the resolved profile, got:\n{text}"
     );
 }
@@ -1496,13 +1507,13 @@ fn show_of_an_alias_puts_inherited_args_before_the_pass_through() {
     assert_eq!(
         text,
         "export ACME_ENDPOINT=http://localhost:9000\nexport ACME_MODEL=small\n\
-         acme-agent --mode fast --yes --session s1\n\n# extends: base",
+         acme-agent --mode fast --yes --session s1",
         "got:\n{text}"
     );
 }
 
 #[test]
-fn show_of_a_clean_child_is_an_env_command_and_the_parent() {
+fn show_of_a_clean_child_is_an_env_command() {
     let outcome = resolve(
         argv(&["agent-wrapper", "show", "sealed-child"]),
         env_of(&[("HOME", "/h")]),
@@ -1510,7 +1521,7 @@ fn show_of_a_clean_child_is_an_env_command_and_the_parent() {
     );
     assert_eq!(
         expect_output(outcome),
-        "env -i ACME_MODEL=small acme-sealed\n\n# extends: sealed"
+        "env -i ACME_MODEL=small acme-sealed"
     );
 }
 
@@ -1738,7 +1749,7 @@ fn show_renders_append_args_after_parent_args_before_pass_through() {
     );
     assert_eq!(
         expect_output(outcome),
-        "acme-agent -c provider=acme -c endpoint=acme.invalid -c model=big -c effort=high 'a prompt'\n\n# extends: base"
+        "acme-agent -c 'provider=acme' -c 'endpoint=acme.invalid' -c 'model=big' -c 'effort=high' 'a prompt'"
     );
 }
 
