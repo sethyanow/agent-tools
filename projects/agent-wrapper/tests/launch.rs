@@ -178,8 +178,8 @@ fn show_output_is_a_runnable_script_that_does_not_launch() {
         "show must not launch the command, got:\n{script}"
     );
     assert!(
-        script.starts_with("export PROBE='from profile'\n"),
-        "env must be exported so a pasted command inherits it, got:\n{script}"
+        script.starts_with("/usr/bin/env PROBE='from profile' "),
+        "env must be passed to the command via env, got:\n{script}"
     );
 
     let ran = Command::new("sh").arg("-c").arg(&script).assert().success();
@@ -209,6 +209,7 @@ fn show_output_runs_a_command_that_looks_like_an_assignment() {
         .success();
     let ran = Command::new("/bin/sh")
         .args(["-c", &stdout_of(&assert)])
+        .env_clear()
         .env("PATH", dir.path())
         .assert()
         .success();
@@ -286,7 +287,7 @@ fn show_output_of_a_clean_profile_runs_the_same_and_leaves_the_shell_alone() {
          env:\n      PROBE: from profile\n",
     )
     .unwrap();
-    let path = format!("{}:/usr/bin:/bin", dir.path().display());
+    let path = dir.path().display().to_string();
 
     let assert = wrapper()
         .env("PATH", &path)
@@ -306,6 +307,80 @@ fn show_output_of_a_clean_profile_runs_the_same_and_leaves_the_shell_alone() {
         stdout_of(&ran),
         format!("PROBE=from profile\nSECRET=\nPATH={path}\nSHELL:from-shell\n")
     );
+}
+
+#[test]
+fn show_output_of_a_normal_profile_preserves_caller_shell_readonly_vars_and_restricted_path() {
+    let dir = TempDir::new().unwrap();
+    let caller_bin = dir.path().join("caller");
+    let profile_bin = dir.path().join("profile");
+    fs::create_dir(&caller_bin).unwrap();
+    fs::create_dir(&profile_bin).unwrap();
+    write_executable(
+        &caller_bin,
+        "route-helper",
+        "#!/bin/sh\nprintf 'BIN=caller ROUTE=%s RO_VAR=%s\\n' \"$ROUTE\" \"$RO_VAR\"\n",
+    );
+    write_executable(
+        &profile_bin,
+        "route-helper",
+        "#!/bin/sh\nprintf 'BIN=profile ROUTE=%s\\n' \"$ROUTE\"\n",
+    );
+
+    let config_path = dir.path().join("config.yaml");
+    fs::write(
+        &config_path,
+        format!(
+            "profiles:\n  normal:\n    command: route-helper\n    env:\n      ROUTE: profile\n      RO_VAR: profile-ro\n  \
+             with-path:\n    command: route-helper\n    env:\n      PATH: {}\n      ROUTE: profile\n",
+            profile_bin.display()
+        ),
+    )
+    .unwrap();
+
+    let shown = stdout_of(
+        &wrapper()
+            .args(["--config", config_path.to_str().unwrap(), "show", "normal"])
+            .env_clear()
+            .env("PATH", &caller_bin)
+            .assert()
+            .success(),
+    );
+    let script = format!(
+        "readonly RO_VAR=caller-ro\n{shown}status=$?\nprintf 'AFTER:%s:%s\\n' \"$ROUTE\" \"$RO_VAR\"\nexit \"$status\"\n"
+    );
+    let ran = Command::new("/bin/sh")
+        .args(["-c", &script])
+        .env_clear()
+        .env("PATH", &caller_bin)
+        .env("ROUTE", "caller")
+        .assert()
+        .success();
+    assert_eq!(
+        stdout_of(&ran),
+        "BIN=caller ROUTE=profile RO_VAR=profile-ro\nAFTER:caller:caller-ro\n"
+    );
+
+    let shown_path = stdout_of(
+        &wrapper()
+            .args([
+                "--config",
+                config_path.to_str().unwrap(),
+                "show",
+                "with-path",
+            ])
+            .env_clear()
+            .env("PATH", &caller_bin)
+            .assert()
+            .success(),
+    );
+    let ran_path = Command::new("/bin/sh")
+        .args(["-c", &shown_path])
+        .env_clear()
+        .env("PATH", &caller_bin)
+        .assert()
+        .success();
+    assert_eq!(stdout_of(&ran_path), "BIN=profile ROUTE=profile\n");
 }
 
 // macOS file systems refuse names that are not UTF-8.

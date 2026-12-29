@@ -358,28 +358,75 @@ fn init_aborts_when_config_already_exists() {
 
 #[test]
 fn init_hints_repeat_the_config_flag() {
-    let custom = &["agent-wrapper", "--config", "/tmp/my config.yaml"][..];
+    for (custom, quoted) in [
+        (
+            &["agent-wrapper", "--config", "/tmp/my config.yaml"][..],
+            "'/tmp/my config.yaml'",
+        ),
+        (&["agent-wrapper", "--config=-team.yaml"][..], "-team.yaml"),
+    ] {
+        let existing = resolve(
+            argv(&[custom, &["init"]].concat()),
+            env_of(&[("HOME", "/h")]),
+            config_text("profiles:\n"),
+        );
+        let (message, _) = expect_error(existing);
+        assert!(
+            message.contains(&format!("`agent-wrapper --config={quoted} init --force`")),
+            "got: {message}"
+        );
+
+        let missing = resolve(
+            argv(&[custom, &["list"]].concat()),
+            env_of(&[("HOME", "/h")]),
+            no_config,
+        );
+        let (message, _) = expect_error(missing);
+        assert!(
+            message.contains(&format!("`agent-wrapper --config={quoted} init`")),
+            "got: {message}"
+        );
+    }
+}
+
+#[test]
+fn init_hints_are_omitted_for_non_utf8_config_paths() {
+    let bad = non_utf8();
 
     let existing = resolve(
-        argv(&[custom, &["init"]].concat()),
+        vec![
+            OsString::from("agent-wrapper"),
+            OsString::from("--config"),
+            bad.clone(),
+            OsString::from("init"),
+        ],
         env_of(&[("HOME", "/h")]),
         config_text("profiles:\n"),
     );
-    let (message, _) = expect_error(existing);
+    let (message, code) = expect_error(existing);
+    assert_eq!(code, 2);
+    assert!(message.contains("config already exists"), "got: {message}");
     assert!(
-        message.contains("`agent-wrapper --config '/tmp/my config.yaml' init --force`"),
-        "got: {message}"
+        !message.contains("agent-wrapper") && !message.contains("--force"),
+        "must omit lossy overwrite hint, got: {message}"
     );
 
     let missing = resolve(
-        argv(&[custom, &["list"]].concat()),
+        vec![
+            OsString::from("agent-wrapper"),
+            OsString::from("--config"),
+            bad,
+            OsString::from("list"),
+        ],
         env_of(&[("HOME", "/h")]),
         no_config,
     );
-    let (message, _) = expect_error(missing);
+    let (message, code) = expect_error(missing);
+    assert_eq!(code, 2);
+    assert!(message.contains("no config found"), "got: {message}");
     assert!(
-        message.contains("`agent-wrapper --config '/tmp/my config.yaml' init`"),
-        "got: {message}"
+        !message.contains("agent-wrapper") && !message.contains("init"),
+        "must omit lossy init hint, got: {message}"
     );
 }
 
@@ -560,9 +607,12 @@ fn show_of_a_clean_launch_is_one_env_command() {
     for (env, rendered) in [
         (
             env_of(&[("HOME", "/h"), ("PATH", "/bin")]),
-            r#"env -i PATH="$PATH" ONLY=mine helper --go"#,
+            r#"/usr/bin/env -i PATH="$PATH" ONLY=mine helper --go"#,
         ),
-        (env_of(&[("HOME", "/h")]), "env -i ONLY=mine helper --go"),
+        (
+            env_of(&[("HOME", "/h")]),
+            "/usr/bin/env -i ONLY=mine helper --go",
+        ),
     ] {
         let outcome = resolve(
             argv(&["agent-wrapper", "show", "cleaned"]),
@@ -585,7 +635,7 @@ fn show_of_a_clean_launch_prints_the_profile_path() {
     );
     assert_eq!(
         expect_output(outcome),
-        "env -i PATH='/opt/my agents' helper"
+        "/usr/bin/env -i PATH='/opt/my agents' helper"
     );
 }
 
@@ -610,14 +660,71 @@ fn show_of_a_clean_launch_rejects_a_command_that_env_reads_as_a_variable() {
 }
 
 #[test]
-fn show_with_no_clean_flag_keeps_the_bare_command() {
+fn show_with_env_rejects_a_command_that_env_reads_as_a_variable() {
+    let config =
+        config_text("profiles:\n  p:\n    command: /opt/a=b/helper\n    env:\n      K: v\n");
+    let env = || env_of(&[("HOME", "/h")]);
+
+    let shown = resolve(argv(&["agent-wrapper", "show", "p"]), env(), &config);
+    let (message, code) = expect_error(shown);
+    assert_eq!(code, 2);
+    assert!(
+        message.contains("/opt/a=b/helper") && message.contains("show --json"),
+        "{message}"
+    );
+}
+
+#[test]
+fn show_of_a_clean_launch_handles_a_leading_dash_command() {
+    let bare_dash = config_text("profiles:\n  p:\n    command: -helper\n    clean: true\n");
+    assert_eq!(
+        expect_output(resolve(
+            argv(&["agent-wrapper", "show", "p"]),
+            env_of(&[("HOME", "/h")]),
+            &bare_dash,
+        )),
+        "/usr/bin/env -i -- -helper"
+    );
+    assert_eq!(
+        expect_output(resolve(
+            argv(&["agent-wrapper", "show", "p"]),
+            env_of(&[("HOME", "/h"), ("PATH", "/bin")]),
+            bare_dash,
+        )),
+        r#"/usr/bin/env -i PATH="$PATH" -helper"#
+    );
+
+    let with_env = config_text(
+        "profiles:\n  p:\n    command: -helper\n    clean: true\n    env:\n      K: v\n",
+    );
+    assert_eq!(
+        expect_output(resolve(
+            argv(&["agent-wrapper", "show", "p"]),
+            env_of(&[("HOME", "/h")]),
+            with_env,
+        )),
+        "/usr/bin/env -i K=v -helper"
+    );
+
+    let single_dash = config_text("profiles:\n  p:\n    command: '-'\n    clean: true\n");
+    let (message, code) = expect_error(resolve(
+        argv(&["agent-wrapper", "show", "p"]),
+        env_of(&[("HOME", "/h")]),
+        single_dash,
+    ));
+    assert_eq!(code, 2);
+    assert!(message.contains("show --json"), "{message}");
+}
+
+#[test]
+fn show_with_no_clean_flag_omits_env_i() {
     let outcome = resolve(
         argv(&["agent-wrapper", "--no-clean", "show", "cleaned"]),
         env_of(&[("HOME", "/h"), ("PATH", "/usr/bin")]),
         clean_fixture,
     );
     let text = expect_output(outcome);
-    assert_eq!(text, "export ONLY=mine\nhelper --go");
+    assert_eq!(text, "/usr/bin/env ONLY=mine helper --go");
 }
 
 #[test]
@@ -1165,7 +1272,7 @@ fn show_config(_: &Path) -> Result<String, io::Error> {
 }
 
 #[test]
-fn show_renders_env_lines_then_the_shell_quoted_command() {
+fn show_renders_env_and_command_as_one_env_command() {
     let outcome = resolve(
         argv(&["agent-wrapper", "show", "full"]),
         env_of(&[("HOME", "/h")]),
@@ -1173,7 +1280,7 @@ fn show_renders_env_lines_then_the_shell_quoted_command() {
     );
     let text = expect_output(outcome);
     assert_eq!(
-        text, "export EDITOR=nvim\nexport TOKEN='a b$c'\nclaude --model sonnet 'arg two'",
+        text, "/usr/bin/env EDITOR=nvim TOKEN='a b$c' claude --model sonnet 'arg two'",
         "unexpected show rendering:\n{text}"
     );
 }
@@ -1265,7 +1372,7 @@ fn show_reaches_a_profile_named_like_a_reserved_verb() {
         shadow_config,
     );
     let text = expect_output(outcome);
-    assert_eq!(text, "export FROM_PROFILE=yes\npath-agent");
+    assert_eq!(text, "/usr/bin/env FROM_PROFILE=yes path-agent");
 }
 
 #[test]
@@ -1407,7 +1514,7 @@ fn show_reflects_pass_through_args_both_spellings() {
         let text = expect_output(outcome);
         assert_eq!(
             text,
-            "export EDITOR=nvim\nexport TOKEN='a b$c'\nclaude --model sonnet 'arg two' --model haiku",
+            "/usr/bin/env EDITOR=nvim TOKEN='a b$c' claude --model sonnet 'arg two' --model haiku",
             "{invocation:?} show should append the pass-through args, quoted, got:\n{text}"
         );
     }
@@ -1498,7 +1605,7 @@ fn show_of_a_child_renders_the_resolved_env_and_command() {
     let text = expect_output(outcome);
     assert_eq!(
         text,
-        "export ACME_ENDPOINT=http://localhost:9000\nexport ACME_MODEL=large\n\
+        "/usr/bin/env ACME_ENDPOINT=http://localhost:9000 ACME_MODEL=large \
          acme-agent --mode careful",
         "show should render the resolved profile, got:\n{text}"
     );
@@ -1534,7 +1641,7 @@ fn show_of_an_alias_puts_inherited_args_before_the_pass_through() {
     let text = expect_output(outcome);
     assert_eq!(
         text,
-        "export ACME_ENDPOINT=http://localhost:9000\nexport ACME_MODEL=small\n\
+        "/usr/bin/env ACME_ENDPOINT=http://localhost:9000 ACME_MODEL=small \
          acme-agent --mode fast --yes --session s1",
         "got:\n{text}"
     );
@@ -1549,7 +1656,7 @@ fn show_of_a_clean_child_is_an_env_command() {
     );
     assert_eq!(
         expect_output(outcome),
-        "env -i ACME_MODEL=small acme-sealed"
+        "/usr/bin/env -i ACME_MODEL=small acme-sealed"
     );
 }
 
@@ -1933,6 +2040,7 @@ fn show_json_prints_env_command_args_and_parent() {
             "env": {"EDITOR": "nvim", "TOKEN": "a b$c"},
             "command": "claude",
             "args": ["--model", "sonnet", "arg two"],
+            "clean": false,
             "extends": null,
         })
     );
@@ -1947,7 +2055,7 @@ fn show_json_of_a_minimal_profile_has_empty_env_and_args() {
     );
     assert_eq!(
         expect_json(outcome),
-        json!({"env": {}, "command": "just-a-command", "args": [], "extends": null})
+        json!({"env": {}, "command": "just-a-command", "args": [], "clean": false, "extends": null})
     );
 }
 
@@ -2017,9 +2125,49 @@ fn show_json_of_a_clean_child_has_its_own_env_command_and_parent() {
             "env": {"ACME_MODEL": "small"},
             "command": "acme-sealed",
             "args": [],
+            "clean": true,
             "extends": "sealed",
         })
     );
+}
+
+#[test]
+fn show_json_reports_effective_clean_after_overrides_without_inherited_env() {
+    let caller_env = || env_of(&[("HOME", "/h"), ("PATH", "/bin"), ("SECRET", "hunter2")]);
+
+    for (invocation, expected_clean) in [
+        (&["agent-wrapper", "show", "--json", "cleaned"][..], true),
+        (
+            &["agent-wrapper", "--no-clean", "show", "--json", "cleaned"][..],
+            false,
+        ),
+        (&["agent-wrapper", "show", "--json", "dirty"][..], false),
+        (
+            &["agent-wrapper", "--clean", "show", "--json", "dirty"][..],
+            true,
+        ),
+    ] {
+        let json = expect_json(resolve(argv(invocation), caller_env(), clean_fixture));
+        assert_eq!(json["clean"], json!(expected_clean), "{invocation:?}");
+        assert_eq!(
+            json["env"],
+            json!({"ONLY": "mine"}),
+            "inherited env must not appear in show --json: {json}"
+        );
+    }
+
+    let overridden_child = expect_json(resolve(
+        argv(&[
+            "agent-wrapper",
+            "--no-clean",
+            "show",
+            "--json",
+            "sealed-child",
+        ]),
+        caller_env(),
+        extends_config,
+    ));
+    assert_eq!(overridden_child["clean"], json!(false));
 }
 
 #[test]

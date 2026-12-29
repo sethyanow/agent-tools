@@ -52,7 +52,7 @@ pub enum Verb {
     Show {
         /// Profile to dry-run
         profile: String,
-        /// Print the env, command, args, and parent as a JSON object
+        /// Print the env, command, args, clean setting, and parent as a JSON object
         #[arg(long)]
         json: bool,
         /// Pass-through args to render after the profile's own args (accepts a

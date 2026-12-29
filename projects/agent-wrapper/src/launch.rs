@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::process::Command;
 
@@ -51,10 +51,13 @@ impl Profile {
     /// [`clean`](Self::clean), it gets nothing from `env` except `PATH`.
     #[must_use]
     pub fn launch_plan(&self, extra_args: &[OsString], env: &Env) -> LaunchPlan {
-        let mut plan_env = env.clone();
-        if self.clean {
-            plan_env.retain(|name, _| name == "PATH");
-        }
+        let mut plan_env = if self.clean {
+            env.get_key_value(OsStr::new("PATH"))
+                .map(|(name, value)| Env::from([(name.clone(), value.clone())]))
+                .unwrap_or_default()
+        } else {
+            env.clone()
+        };
         plan_env.extend(
             self.env
                 .iter()

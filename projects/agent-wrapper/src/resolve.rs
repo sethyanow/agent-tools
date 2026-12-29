@@ -26,7 +26,7 @@ pub enum Outcome {
         path: PathBuf,
         contents: String,
         force: bool,
-        exists_message: String,
+        custom_path: bool,
     },
     Error {
         message: String,
@@ -45,6 +45,23 @@ fn is_missing(err: &ConfigError) -> bool {
     matches!(err, ConfigError::Read { source, .. } if source.kind() == ErrorKind::NotFound)
 }
 
+fn init_command(config_flag: Option<&Path>) -> Option<String> {
+    match config_flag {
+        Some(path) => path
+            .to_str()
+            .map(|path| format!("agent-wrapper --config={} init", shell::quote(path))),
+        None => Some("agent-wrapper init".to_string()),
+    }
+}
+
+pub fn config_exists_message(path: &Path, custom_path: bool) -> String {
+    let base = format!("config already exists at {}", path.display());
+    match init_command(custom_path.then_some(path)) {
+        Some(command) => format!("{base}\nuse `{command} --force` to overwrite it"),
+        None => base,
+    }
+}
+
 struct ConfigSource<'a, L> {
     flag: Option<PathBuf>,
     env: &'a Env,
@@ -55,16 +72,6 @@ impl<L> ConfigSource<'_, L>
 where
     L: FnOnce(&Path) -> Result<Config, ConfigError>,
 {
-    fn init_command(&self) -> String {
-        match &self.flag {
-            Some(path) => format!(
-                "agent-wrapper --config {} init",
-                shell::quote(&path.to_string_lossy())
-            ),
-            None => "agent-wrapper init".to_string(),
-        }
-    }
-
     fn locate(self) -> Result<(PathBuf, L), Outcome> {
         match self.flag.map_or_else(|| config_path(self.env), Ok) {
             Ok(path) => Ok((path, self.load)),
@@ -73,13 +80,14 @@ where
     }
 
     fn load(self) -> Result<Config, Outcome> {
-        let init_command = self.init_command();
+        let init_command = init_command(self.flag.as_deref());
         let (path, load) = self.locate()?;
         load(&path).map_err(|err| {
-            let advice = if is_missing(&err) {
-                format!("\nrun `{init_command}` to create one")
-            } else {
-                String::new()
+            let advice = match (&err, &init_command) {
+                (err, Some(command)) if is_missing(err) => {
+                    format!("\nrun `{command}` to create one")
+                }
+                _ => String::new(),
             };
             usage_error(format!("{err}{advice}"))
         })
@@ -278,12 +286,8 @@ fn init_config(
     force: bool,
     source: ConfigSource<impl FnOnce(&Path) -> Result<Config, ConfigError>>,
 ) -> Result<Outcome, Outcome> {
-    let init_command = source.init_command();
+    let custom_path = source.flag.is_some();
     let (path, load) = source.locate()?;
-    let exists_message = format!(
-        "config already exists at {}\nuse `{init_command} --force` to overwrite it",
-        path.display()
-    );
     if !force {
         match load(&path) {
             Err(err) if is_missing(&err) => {}
@@ -293,14 +297,14 @@ fn init_config(
                     path.display()
                 )));
             }
-            Ok(_) | Err(_) => return Err(usage_error(exists_message)),
+            Ok(_) | Err(_) => return Err(usage_error(config_exists_message(&path, custom_path))),
         }
     }
     Ok(Outcome::WriteFile {
         path,
         contents: init::template().to_string(),
         force,
-        exists_message,
+        custom_path,
     })
 }
 
@@ -339,6 +343,7 @@ struct DryRun<'a> {
     env: &'a BTreeMap<String, String>,
     command: String,
     args: Vec<String>,
+    clean: bool,
     extends: Option<&'a str>,
 }
 
@@ -362,6 +367,7 @@ fn show_profile(
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect(),
+        clean: profile.clean,
         extends: profile.extends.as_deref(),
     };
 
@@ -377,12 +383,13 @@ fn show_profile(
             "'{name}' is not a portable variable name"
         )));
     }
-    if !profile.clean {
-        return Ok(Outcome::Output(export_script(&dry_run)));
+    if !dry_run.clean && dry_run.env.is_empty() {
+        return Ok(Outcome::Output(command_line(&dry_run)));
     }
-    let inherits_path =
-        plan.env.contains_key(OsStr::new("PATH")) && !profile.env.contains_key("PATH");
-    clean_command_line(&dry_run, inherits_path).map(Outcome::Output)
+    let inherits_path = dry_run.clean
+        && plan.env.contains_key(OsStr::new("PATH"))
+        && !profile.env.contains_key("PATH");
+    env_command_line(&dry_run, inherits_path).map(Outcome::Output)
 }
 
 fn show_error(reason: &str) -> Outcome {
@@ -392,7 +399,7 @@ fn show_error(reason: &str) -> Outcome {
     ))
 }
 
-fn clean_command_line(dry_run: &DryRun, inherits_path: bool) -> Result<String, Outcome> {
+fn env_command_line(dry_run: &DryRun, inherits_path: bool) -> Result<String, Outcome> {
     // `env` takes every word with a `=` before the command as a variable, and
     // has no way to mark where the command starts.
     if dry_run.command.contains('=') {
@@ -401,9 +408,14 @@ fn clean_command_line(dry_run: &DryRun, inherits_path: bool) -> Result<String, O
             dry_run.command
         )));
     }
-    let mut words = vec!["env -i".to_string()];
-    if inherits_path {
-        words.push(r#"PATH="$PATH""#.to_string());
+    // `/usr/bin/env` works when PATH is restricted and avoids macOS `/bin/sh`
+    // (Bash 3.2) overwriting the child's PATH under `command -p`.
+    let mut words = vec!["/usr/bin/env".to_string()];
+    if dry_run.clean {
+        words.push("-i".to_string());
+        if inherits_path {
+            words.push(r#"PATH="$PATH""#.to_string());
+        }
     }
     words.extend(
         dry_run
@@ -411,20 +423,15 @@ fn clean_command_line(dry_run: &DryRun, inherits_path: bool) -> Result<String, O
             .iter()
             .map(|(key, value)| format!("{key}={}", shell::quote(value))),
     );
+    if dry_run.command.starts_with('-') && !inherits_path && dry_run.env.is_empty() {
+        // GNU `env` treats a standalone `-` as `-i` even after `--`.
+        if dry_run.command == "-" {
+            return Err(show_error("`env` reads '-' as `-i`"));
+        }
+        words.push("--".to_string());
+    }
     words.push(command_line(dry_run));
     Ok(words.join(" "))
-}
-
-fn export_script(dry_run: &DryRun) -> String {
-    // A bare `KEY=value` line sets a shell variable that the command does not
-    // inherit.
-    let mut lines: Vec<String> = dry_run
-        .env
-        .iter()
-        .map(|(key, value)| format!("export {key}={}", shell::quote(value)))
-        .collect();
-    lines.push(command_line(dry_run));
-    lines.join("\n")
 }
 
 fn command_line(dry_run: &DryRun) -> String {

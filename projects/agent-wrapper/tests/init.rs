@@ -71,15 +71,15 @@ fn init_writes_a_child_profile_that_shows_its_inherited_command() {
         .success();
     let stdout = stdout_of(&assert);
     assert!(
-        stdout.starts_with("export ANTHROPIC_AUTH_TOKEN='<your_api_key>'\n"),
+        stdout.starts_with("/usr/bin/env ANTHROPIC_AUTH_TOKEN='<your_api_key>' "),
         "glm should inherit the proxy env, got:\n{stdout}"
     );
     assert!(
-        stdout.contains("\nexport ANTHROPIC_DEFAULT_OPUS_MODEL=GLM-5.3\n"),
+        stdout.contains(" ANTHROPIC_DEFAULT_OPUS_MODEL=GLM-5.3 "),
         "glm should add its own model mapping, got:\n{stdout}"
     );
     assert!(
-        stdout.ends_with("\nclaude --model opus --effort high\n"),
+        stdout.ends_with(" claude --model opus --effort high\n"),
         "glm should run the parent's command with its own args, got:\n{stdout}"
     );
 }
@@ -190,8 +190,69 @@ fn init_on_a_dangling_link_names_the_custom_config_in_its_hint() {
         .code(2);
     let stderr = stderr_of(&assert);
     assert!(
-        stderr.contains(&format!("`agent-wrapper --config {config} init --force`")),
+        stderr.contains(&format!("`agent-wrapper --config={config} init --force`")),
         "got: {stderr}"
+    );
+}
+
+#[test]
+fn init_hint_for_leading_dash_config_works_when_pasted() {
+    let dir = TempDir::new().unwrap();
+    let dash_path = dir.path().join("-team.yaml");
+    fs::write(&dash_path, "# existing\n").unwrap();
+
+    let assert = wrapper()
+        .current_dir(dir.path())
+        .args(["--config=-team.yaml", "init"])
+        .assert()
+        .code(2);
+    let stderr = stderr_of(&assert);
+    let hint = stderr
+        .split('`')
+        .nth(1)
+        .unwrap_or_else(|| panic!("expected backticked hint, got: {stderr}"));
+    let bin = assert_cmd::cargo::cargo_bin("agent-wrapper");
+    let command = hint.replacen("agent-wrapper", &format!("'{}'", bin.display()), 1);
+
+    Command::new("/bin/sh")
+        .current_dir(dir.path())
+        .args(["-c", &command])
+        .assert()
+        .success();
+    assert!(
+        fs::read_to_string(&dash_path)
+            .unwrap()
+            .contains("profiles:")
+    );
+}
+
+// macOS file systems refuse names that are not UTF-8.
+#[cfg(target_os = "linux")]
+#[test]
+fn init_on_non_utf8_dangling_link_omits_lossy_overwrite_hint() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let dir = TempDir::new().unwrap();
+    let mut link_name = b"link-".to_vec();
+    link_name.push(0xff);
+    link_name.extend_from_slice(b".yaml");
+    let dangling_path = dir.path().join(OsString::from_vec(link_name));
+    symlink(dir.path().join("missing.yaml"), &dangling_path).unwrap();
+
+    let assert = wrapper()
+        .args([
+            OsString::from("--config"),
+            dangling_path.as_os_str().to_os_string(),
+            OsString::from("init"),
+        ])
+        .assert()
+        .code(2);
+    let stderr = stderr_of(&assert);
+    assert!(stderr.contains("config already exists"), "got: {stderr}");
+    assert!(
+        !stderr.contains("agent-wrapper") && !stderr.contains("--force"),
+        "dangling non-UTF-8 link must omit lossy overwrite hint, got: {stderr}"
     );
 }
 

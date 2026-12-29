@@ -35,12 +35,11 @@ Launch a profile by its name. Everything after the name goes to the agent:
 $ agent-wrapper claude-fast --resume
 ```
 
-Print what a profile would run, as commands you can paste into sh, bash or zsh:
+Print what a profile would run, as a command you can paste into sh, bash or zsh:
 
 ```console
 $ agent-wrapper show claude-fast
-export MAX_THINKING_TOKENS=4096
-claude --model haiku
+/usr/bin/env MAX_THINKING_TOKENS=4096 claude --model haiku
 ```
 
 `agent-wrapper list` prints every profile with its parent. `agent-wrapper --help` has the other commands and flags.

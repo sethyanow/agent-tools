@@ -44,7 +44,7 @@ fn main() {
             path,
             contents,
             force,
-            exists_message,
+            custom_path,
         } => {
             // A file in place of a parent folder also reports `AlreadyExists`,
             // which `--force` cannot fix.
@@ -66,7 +66,7 @@ fn main() {
             };
             if let Err(err) = write() {
                 if err.kind() == ErrorKind::AlreadyExists {
-                    eprintln!("{exists_message}");
+                    eprintln!("{}", resolve::config_exists_message(&path, custom_path));
                     exit(EXIT_USAGE);
                 }
                 eprintln!("cannot write config to {}: {err}", path.display());
