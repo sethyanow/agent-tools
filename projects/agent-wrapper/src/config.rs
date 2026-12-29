@@ -5,7 +5,7 @@ use std::str::FromStr;
 use std::{error, fmt, fs, io};
 
 use serde::Deserialize;
-use serde::de::{self, MapAccess, Visitor};
+use serde::de::{self, MapAccess, Unexpected, Visitor};
 
 use crate::Env;
 
@@ -137,7 +137,7 @@ struct RawProfile {
     args: Option<Vec<String>>,
     #[serde(deserialize_with = "written")]
     append_args: Option<Vec<String>>,
-    #[serde(deserialize_with = "written")]
+    #[serde(deserialize_with = "variables")]
     env: Option<BTreeMap<String, String>>,
     #[serde(deserialize_with = "written")]
     clean: Option<bool>,
@@ -155,6 +155,98 @@ where
     T: Deserialize<'de>,
 {
     T::deserialize(deserializer).map(Some)
+}
+
+fn variables<'de, D>(deserializer: D) -> Result<Option<BTreeMap<String, String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct VariablesVisitor;
+
+    impl VariablesVisitor {
+        // serde's own error quotes the value, which can be a secret.
+        fn wrong_type<T, E: de::Error>(&self, found: &str) -> Result<T, E> {
+            Err(E::invalid_type(Unexpected::Other(found), self))
+        }
+    }
+
+    impl<'de> Visitor<'de> for VariablesVisitor {
+        type Value = BTreeMap<String, String>;
+
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a map of variable names to values")
+        }
+
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+            self.wrong_type("boolean")
+        }
+
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+            self.wrong_type("number")
+        }
+
+        fn visit_i128<E: de::Error>(self, _: i128) -> Result<Self::Value, E> {
+            self.wrong_type("number")
+        }
+
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+            self.wrong_type("number")
+        }
+
+        fn visit_u128<E: de::Error>(self, _: u128) -> Result<Self::Value, E> {
+            self.wrong_type("number")
+        }
+
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+            self.wrong_type("number")
+        }
+
+        fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+            self.wrong_type("string")
+        }
+
+        // YAML reads `env:` without a value as null.
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(BTreeMap::new())
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut variables = BTreeMap::new();
+            while let Some((VariableName(name), value)) = map.next_entry()? {
+                variables.insert(name, value);
+            }
+            Ok(variables)
+        }
+    }
+
+    deserializer.deserialize_any(VariablesVisitor).map(Some)
+}
+
+struct VariableName(String);
+
+impl<'de> Deserialize<'de> for VariableName {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct NameVisitor;
+
+        impl Visitor<'_> for NameVisitor {
+            type Value = VariableName;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a variable name")
+            }
+
+            fn visit_str<E: de::Error>(self, name: &str) -> Result<Self::Value, E> {
+                if name.contains('=') {
+                    return Err(E::custom(
+                        "a variable name cannot contain '=', write `NAME: value`",
+                    ));
+                }
+                Ok(VariableName(name.to_string()))
+            }
+        }
+
+        deserializer.deserialize_str(NameVisitor)
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -773,6 +865,64 @@ profiles:
         let a = profile(&config, "a");
         assert_eq!(a.env.get("PORT"), Some(&"8080".to_string()));
         assert_eq!(a.env.get("FLAG"), Some(&"true".to_string()));
+    }
+
+    #[test]
+    fn the_last_value_of_a_repeated_variable_wins() {
+        let text = "profiles:\n  a:\n    command: x\n    \
+                    env:\n      K: first\n      K: last\n";
+        let config = parse(text).unwrap();
+        assert_eq!(
+            profile(&config, "a").env,
+            BTreeMap::from([("K".to_string(), "last".to_string())])
+        );
+    }
+
+    #[test]
+    fn an_env_without_a_value_is_empty() {
+        let config = parse("profiles:\n  a:\n    command: x\n    env:\n").unwrap();
+        assert_eq!(profile(&config, "a").env, BTreeMap::new());
+    }
+
+    #[test]
+    fn an_env_that_is_not_a_map_is_reported_without_its_value() {
+        for value in [
+            "API_KEY=hunter2",
+            "'hunter2'",
+            "40028922",
+            "-40028922",
+            "340282366920938463463374607431768211400",
+            "-170141183460469231731687303715884105000",
+            "40.028922",
+        ] {
+            let err = parse(&format!(
+                "profiles:\n  a:\n    command: x\n    env: {value}\n"
+            ))
+            .unwrap_err();
+            assert!(
+                err.contains("profiles.a.env") && err.contains("line 4 column 10"),
+                "should give the place of {value}, got: {err}"
+            );
+            for part in ["hunter2", "028922", "0282366", "7014118"] {
+                assert!(!err.contains(part), "should not quote {value}, got: {err}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_variable_name_with_an_equals_sign_is_reported_without_its_text() {
+        for (env, place) in [
+            (" {API_KEY=hunter2}", "line 4 column 11"),
+            ("\n      OK: v\n      API_KEY=hunter2: v", "line 6 column 7"),
+        ] {
+            let err =
+                parse(&format!("profiles:\n  a:\n    command: x\n    env:{env}\n")).unwrap_err();
+            assert!(
+                err.contains("profiles.a.env") && err.contains(place),
+                "should give the place in {env}, got: {err}"
+            );
+            assert!(!err.contains("hunter2"), "should not quote it, got: {err}");
+        }
     }
 
     #[test]
