@@ -5,7 +5,8 @@ use std::str::FromStr;
 use std::{error, fmt, fs, io};
 
 use serde::Deserialize;
-use serde::de::{self, MapAccess, Unexpected, Visitor};
+use serde::de::{self, MapAccess, Visitor};
+use serde_path_to_error::Segment;
 
 use crate::Env;
 
@@ -157,57 +158,19 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
+const EQUALS_IN_NAME_ERROR: &str = "a variable name cannot contain '=', write `NAME: value`";
+
 fn variables<'de, D>(deserializer: D) -> Result<Option<BTreeMap<String, String>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     struct VariablesVisitor;
 
-    impl VariablesVisitor {
-        // serde's own error quotes the value, which can be a secret.
-        fn wrong_type<T, E: de::Error>(&self, found: &str) -> Result<T, E> {
-            Err(E::invalid_type(Unexpected::Other(found), self))
-        }
-    }
-
     impl<'de> Visitor<'de> for VariablesVisitor {
         type Value = BTreeMap<String, String>;
 
         fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
             f.write_str("a map of variable names to values")
-        }
-
-        fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-            self.wrong_type("boolean")
-        }
-
-        fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-            self.wrong_type("number")
-        }
-
-        fn visit_i128<E: de::Error>(self, _: i128) -> Result<Self::Value, E> {
-            self.wrong_type("number")
-        }
-
-        fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-            self.wrong_type("number")
-        }
-
-        fn visit_u128<E: de::Error>(self, _: u128) -> Result<Self::Value, E> {
-            self.wrong_type("number")
-        }
-
-        fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-            self.wrong_type("number")
-        }
-
-        fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-            self.wrong_type("string")
-        }
-
-        // YAML reads `env:` without a value as null.
-        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-            Ok(BTreeMap::new())
         }
 
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -219,7 +182,7 @@ where
         }
     }
 
-    deserializer.deserialize_any(VariablesVisitor).map(Some)
+    deserializer.deserialize_map(VariablesVisitor).map(Some)
 }
 
 struct VariableName(String);
@@ -237,9 +200,7 @@ impl<'de> Deserialize<'de> for VariableName {
 
             fn visit_str<E: de::Error>(self, name: &str) -> Result<Self::Value, E> {
                 if name.contains('=') {
-                    return Err(E::custom(
-                        "a variable name cannot contain '=', write `NAME: value`",
-                    ));
+                    return Err(E::custom(EQUALS_IN_NAME_ERROR));
                 }
                 Ok(VariableName(name.to_string()))
             }
@@ -256,12 +217,51 @@ struct RawConfig {
     profiles: BTreeMap<String, RawProfile>,
 }
 
+fn format_yaml_error(err: serde_path_to_error::Error<yaml_serde::Error>) -> String {
+    let mut segments = err.path().iter();
+    let Some(Segment::Map { key }) = segments.next() else {
+        return err.into_inner().to_string();
+    };
+    if key != "profiles" {
+        return err.into_inner().to_string();
+    }
+    let Some(Segment::Map { key: profile }) = segments.next() else {
+        return err.into_inner().to_string();
+    };
+    let Some(Segment::Map { key }) = segments.next() else {
+        return err.into_inner().to_string();
+    };
+    if key != "env" {
+        return err.into_inner().to_string();
+    }
+
+    let location = match err.inner().location() {
+        Some(loc) => format!(" at line {} column {}", loc.line(), loc.column()),
+        None => String::new(),
+    };
+
+    match segments.next() {
+        Some(Segment::Map { key: var }) if var.contains('=') => {
+            format!("profiles.{profile}.env: {EQUALS_IN_NAME_ERROR}{location}")
+        }
+        Some(Segment::Map { key: var }) => {
+            format!("profiles.{profile}.env.{var}: env values must be scalar values{location}")
+        }
+        _ => {
+            format!(
+                "profiles.{profile}.env: env must be a map of variable names to scalar values{location}"
+            )
+        }
+    }
+}
+
 fn parse_profiles(text: &str) -> Result<BTreeMap<String, Profile>, String> {
     // YAML reads empty text as null, which does not deserialize into a struct.
     if text.trim().is_empty() {
         return Ok(BTreeMap::new());
     }
-    let raw: RawConfig = yaml_serde::from_str(text).map_err(|err| err.to_string())?;
+    let raw: RawConfig = serde_path_to_error::deserialize(yaml_serde::Deserializer::from_str(text))
+        .map_err(format_yaml_error)?;
     for name in raw.profiles.keys() {
         validate_profile_name(name)?;
     }
@@ -937,6 +937,87 @@ profiles:
         let err = parse("profiles:\n  a:\n    command: x\n    env:\n      M:\n        nested: 1\n")
             .unwrap_err();
         assert!(err.contains('M'), "should name the env key, got: {err}");
+    }
+
+    #[test]
+    fn explicitly_typed_malformed_env_is_reported_without_its_value() {
+        for value in [
+            "!!int demo-secret",
+            "!!bool demo-secret",
+            "!!float demo-secret",
+            "!!null demo-secret",
+            "!custom demo-secret",
+        ] {
+            let err = parse(&format!(
+                "profiles:\n  a:\n    command: x\n    env: {value}\n"
+            ))
+            .unwrap_err();
+            assert!(
+                err.contains("profiles.a.env") && err.contains("line 4 column 10"),
+                "should give the place of {value}, got: {err}"
+            );
+            assert!(
+                !err.contains("demo-secret"),
+                "should not quote {value}, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_malformed_env_value_names_key_without_leaking_value() {
+        for (value, place) in [
+            ("[demo-secret]", "line 5 column 16"),
+            ("!tag [demo-secret]", "line 5 column 16"),
+            ("\n        nested: demo-secret", "line 6 column 9"),
+        ] {
+            let err = parse(&format!(
+                "profiles:\n  a:\n    command: x\n    env:\n      API_KEY: {value}\n"
+            ))
+            .unwrap_err();
+            assert!(
+                err.contains("profiles.a.env.API_KEY") && err.contains(place),
+                "should name key and place for {value}, got: {err}"
+            );
+            assert!(
+                !err.contains("demo-secret") && !err.contains("nested"),
+                "should not leak value for {value}, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_env_keys_do_not_leak_values() {
+        for (env, place) in [
+            ("\n      API_KEY=demo-secret: [1, 2]", "line 5 column 7"),
+            (" { [demo-secret]: v }", "line 4 column 12"),
+            (" { {a: demo-secret}: v }", "line 4 column 12"),
+        ] {
+            let err =
+                parse(&format!("profiles:\n  a:\n    command: x\n    env:{env}\n")).unwrap_err();
+            assert!(
+                err.contains("profiles.a.env") && err.contains(place),
+                "should give the place in {env}, got: {err}"
+            );
+            assert!(
+                !err.contains("demo-secret"),
+                "should not leak key in {env}, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_null_env_is_rejected_and_tagged_map_is_accepted() {
+        let err = parse("profiles:\n  a:\n    command: x\n    env: null\n").unwrap_err();
+        assert!(
+            err.contains("profiles.a.env") && err.contains("line 4 column 10"),
+            "explicit null env should fail at line 4 column 10, got: {err}"
+        );
+
+        let config = parse("profiles:\n  a:\n    command: x\n    env: !x {A: B}\n").unwrap();
+        assert_eq!(
+            profile(&config, "a").env,
+            BTreeMap::from([("A".to_string(), "B".to_string())])
+        );
     }
 
     #[test]
