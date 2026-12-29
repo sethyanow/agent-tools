@@ -295,22 +295,18 @@ fn init_config(
     })
 }
 
-fn find_profile<'c>(config: &'c Config, name: &str) -> Result<&'c Profile, Outcome> {
-    config
+fn profile_to_launch(
+    config: &Config,
+    name: &str,
+    clean_override: Option<bool>,
+) -> Result<Profile, Outcome> {
+    let mut profile = config
         .profiles()
         .get(name)
-        .ok_or_else(|| unknown_profile_error(name, config))
-}
-
-fn plan_launch(
-    profile: &Profile,
-    pass_through: &[OsString],
-    clean_override: Option<bool>,
-    env: &Env,
-) -> LaunchPlan {
-    let mut profile = profile.clone();
+        .cloned()
+        .ok_or_else(|| unknown_profile_error(name, config))?;
     profile.clean = clean_override.unwrap_or(profile.clean);
-    profile.launch_plan(pass_through, env)
+    Ok(profile)
 }
 
 fn launch_profile(
@@ -321,10 +317,10 @@ fn launch_profile(
 ) -> Result<Outcome, Outcome> {
     let env = source.env;
     let config = source.load()?;
-    let profile = find_profile(&config, name)?;
+    let profile = profile_to_launch(&config, name, clean_override)?;
 
     Ok(Outcome::Launch {
-        plan: plan_launch(profile, pass_through, clean_override, env),
+        plan: profile.launch_plan(pass_through, env),
         warnings: shadow_warnings(&config),
     })
 }
@@ -346,8 +342,8 @@ fn show_profile(
 ) -> Result<Outcome, Outcome> {
     let env = source.env;
     let config = source.load()?;
-    let profile = find_profile(&config, name)?;
-    let plan = plan_launch(profile, pass_through, clean_override, env);
+    let profile = profile_to_launch(&config, name, clean_override)?;
+    let plan = profile.launch_plan(pass_through, env);
 
     let dry_run = DryRun {
         env: &profile.env,
@@ -361,13 +357,48 @@ fn show_profile(
     };
 
     if json {
-        json_output(&dry_run)
-    } else {
-        Ok(Outcome::Output(shell_script(&dry_run)))
+        return json_output(&dry_run);
     }
+    let mut lines = if profile.clean {
+        let inherits_path =
+            plan.env.contains_key(OsStr::new("PATH")) && !profile.env.contains_key("PATH");
+        vec![clean_command_line(&dry_run, inherits_path)?]
+    } else {
+        export_lines(&dry_run)
+    };
+    if let Some(parent) = dry_run.extends {
+        lines.push(String::new());
+        lines.push(format!("# extends: {parent}"));
+    }
+    Ok(Outcome::Output(lines.join("\n")))
 }
 
-fn shell_script(dry_run: &DryRun) -> String {
+fn clean_command_line(dry_run: &DryRun, inherits_path: bool) -> Result<String, Outcome> {
+    // `env` takes every word with a `=` before the command as a variable, and
+    // has no way to mark where the command starts.
+    if dry_run.command.contains('=') {
+        return Err(usage_error(format!(
+            "cannot show this launch as a shell command: \
+             `env` reads '{}' as a variable because of the '='\n\
+             use `show --json` to see the launch",
+            dry_run.command
+        )));
+    }
+    let mut words = vec!["env -i".to_string()];
+    if inherits_path {
+        words.push(r#"PATH="$PATH""#.to_string());
+    }
+    words.extend(
+        dry_run
+            .env
+            .iter()
+            .map(|(key, value)| format!("{key}={}", shell::quote(value))),
+    );
+    words.push(command_line(dry_run));
+    Ok(words.join(" "))
+}
+
+fn export_lines(dry_run: &DryRun) -> Vec<String> {
     // A bare `KEY=value` line sets a shell variable that the command does not
     // inherit.
     let mut lines: Vec<String> = dry_run
@@ -375,19 +406,16 @@ fn shell_script(dry_run: &DryRun) -> String {
         .iter()
         .map(|(key, value)| format!("export {key}={}", shell::quote(value)))
         .collect();
+    lines.push(command_line(dry_run));
+    lines
+}
 
-    let mut command_line = shell::quote(&dry_run.command).into_owned();
-    for arg in &dry_run.args {
-        command_line.push(' ');
-        command_line.push_str(&shell::quote(arg));
-    }
-    lines.push(command_line);
-    if let Some(parent) = dry_run.extends {
-        lines.push(String::new());
-        lines.push(format!("# extends: {parent}"));
-    }
-
-    lines.join("\n")
+fn command_line(dry_run: &DryRun) -> String {
+    iter::once(&dry_run.command)
+        .chain(&dry_run.args)
+        .map(|word| shell::quote(word))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn json_output(value: &impl Serialize) -> Result<Outcome, Outcome> {

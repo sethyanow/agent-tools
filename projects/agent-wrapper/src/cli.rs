@@ -15,8 +15,8 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
 
-    /// Launch with only the profile's declared env, resolving the binary via the
-    /// inherited PATH first (overrides the profile's `clean`)
+    /// Launch with only PATH and the profile's declared env (overrides the
+    /// profile's `clean`)
     #[arg(long, global = true, conflicts_with = "no_clean")]
     pub clean: bool,
 

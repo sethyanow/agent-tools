@@ -107,7 +107,7 @@ pub struct Profile {
     pub args: Vec<String>,
     /// Variables the profile sets.
     pub env: BTreeMap<String, String>,
-    /// Launch with only the variables in `env`.
+    /// Launch with only the caller's `PATH` and the variables in `env`.
     pub clean: bool,
     /// A free-form label for the agent this profile runs.
     pub agent_type: Option<String>,

@@ -8,7 +8,7 @@ pub fn template() -> &'static str {
 #   command:      binary to launch, a bare name (PATH lookup) or absolute path
 #   args:         argument list, default []
 #   env:          environment variables overlaid on yours, default {}
-#   clean:        true launches with only the resolved env, default false
+#   clean:        true launches with only PATH and the resolved env, default false
 #   agent_type:   free-form label, used by `list --type`
 #   extends:      name of a parent profile to inherit from
 #   append_args:  arguments added after the parent's args

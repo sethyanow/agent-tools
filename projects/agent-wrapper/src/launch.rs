@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt;
-use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::{Env, Profile};
@@ -13,8 +12,8 @@ use crate::{Env, Profile};
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LaunchPlan {
-    /// The program to run, as the profile writes it. For a clean profile, a bare
-    /// name becomes the path found on the caller's `PATH`, if there is one.
+    /// The program to run, as the profile writes it. A bare name is looked up on
+    /// the `PATH` in `env`.
     pub command: OsString,
     /// The profile's arguments, followed by the caller's.
     pub args: Vec<OsString>,
@@ -48,19 +47,14 @@ impl Profile {
     /// Plan a launch from a caller whose environment is `env`.
     ///
     /// `extra_args` go after the profile's own arguments. The process gets
-    /// `env` with the profile's variables on top, or only the profile's
-    /// variables when the profile is [`clean`](Self::clean).
-    ///
-    /// A clean profile's command is looked up now. Relative `PATH` entries start
-    /// at the current directory of the calling process.
+    /// `env` with the profile's variables on top. When the profile is
+    /// [`clean`](Self::clean), it gets nothing from `env` except `PATH`.
     #[must_use]
     pub fn launch_plan(&self, extra_args: &[OsString], env: &Env) -> LaunchPlan {
-        let command = if self.clean {
-            find_command(&self.command, env.get(OsStr::new("PATH")))
-        } else {
-            None
-        };
-        let mut plan_env = if self.clean { Env::new() } else { env.clone() };
+        let mut plan_env = env.clone();
+        if self.clean {
+            plan_env.retain(|name, _| name == "PATH");
+        }
         plan_env.extend(
             self.env
                 .iter()
@@ -68,7 +62,7 @@ impl Profile {
         );
 
         LaunchPlan {
-            command: command.map_or_else(|| OsString::from(&self.command), PathBuf::into_os_string),
+            command: OsString::from(&self.command),
             args: self
                 .args
                 .iter()
@@ -78,36 +72,4 @@ impl Profile {
             env: plan_env,
         }
     }
-}
-
-fn find_command(command: &str, path: Option<&OsString>) -> Option<PathBuf> {
-    if command.contains('/') {
-        return Some(PathBuf::from(command)).filter(|path| is_executable(path));
-    }
-    let cwd = std::env::current_dir().ok();
-    std::env::split_paths(path?)
-        .filter_map(|dir| {
-            // POSIX reads an empty PATH entry as the current directory.
-            if dir.as_os_str().is_empty() {
-                Some(cwd.as_ref()?.join(".").join(command))
-            } else if dir.is_absolute() {
-                Some(dir.join(command))
-            } else {
-                Some(cwd.as_ref()?.join(dir).join(command))
-            }
-        })
-        .find(|candidate| is_executable(candidate))
-}
-
-#[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-
-    path.metadata()
-        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
-    path.is_file()
 }

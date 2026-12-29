@@ -227,17 +227,18 @@ fn show_output_of_an_extending_profile_is_a_runnable_script() {
     }
 }
 
+const CLEAN_HELPER: &str = r#"#!/bin/sh
+printf 'PROBE=%s\n' "$PROBE"
+printf 'SECRET=%s\n' "$SECRET"
+printf 'PATH=%s\n' "$PATH"
+"#;
+
 #[test]
-fn clean_launch_resolves_binary_via_path_then_wipes_the_environment() {
-    // PATH is not probed: /bin/sh synthesizes a default PATH when none is
-    // inherited, so it never reads empty.
-    let helper_src = "#!/bin/sh\n\
-                      printf 'PROBE=%s\\n' \"$PROBE\"\n\
-                      printf 'SECRET=%s\\n' \"$SECRET\"\n";
+fn a_clean_launch_inherits_only_path() {
     let dir = TempDir::new().unwrap();
     let bin = dir.path().join("bin");
     fs::create_dir(&bin).unwrap();
-    write_executable(&bin, "clean-helper", helper_src);
+    write_executable(&bin, "clean-helper", CLEAN_HELPER);
     let config_path = dir.path().join("config.yaml");
     fs::write(
         &config_path,
@@ -247,51 +248,76 @@ fn clean_launch_resolves_binary_via_path_then_wipes_the_environment() {
     .unwrap();
 
     let assert = wrapper()
-        .env_clear()
-        .env("PATH", bin.to_str().unwrap())
+        .env("PATH", &bin)
         .env("SECRET", "leaked")
         .args(["--config", config_path.to_str().unwrap(), "probe"])
         .assert()
         .success();
-    let stdout = stdout_of(&assert);
-    assert!(
-        stdout.contains("PROBE=from-profile\n"),
-        "the declared env should reach the helper, got: {stdout}"
-    );
-    assert!(
-        !stdout.contains("leaked") && stdout.contains("SECRET=\n"),
-        "an inherited var must not survive a clean launch, got: {stdout}"
+    assert_eq!(
+        stdout_of(&assert),
+        format!("PROBE=from-profile\nSECRET=\nPATH={}\n", bin.display())
     );
 }
 
 #[test]
-fn clean_launch_searches_relative_path_entries_from_the_current_directory() {
+fn a_clean_launch_finds_the_command_on_the_profile_path() {
     let dir = TempDir::new().unwrap();
-    let cwd = dir.path().canonicalize().unwrap();
-    write_executable(&cwd, "tool", "#!/bin/sh\necho from-cwd\n");
-    fs::create_dir(cwd.join("sub")).unwrap();
-    write_executable(&cwd.join("sub"), "tool", "#!/bin/sh\necho from-sub\n");
-    let config_path = cwd.join("config.yaml");
+    let [caller, profile] = ["caller", "profile"].map(|name| {
+        let bin = dir.path().join(name);
+        fs::create_dir(&bin).unwrap();
+        write_executable(&bin, "clean-helper", &format!("#!/bin/sh\necho {name}\n"));
+        bin
+    });
+    let config_path = dir.path().join("config.yaml");
     fs::write(
         &config_path,
-        "profiles:\n  probe:\n    command: tool\n    clean: true\n",
+        format!(
+            "profiles:\n  probe:\n    command: clean-helper\n    clean: true\n    \
+             env:\n      PATH: {}\n",
+            profile.display()
+        ),
     )
     .unwrap();
 
-    for (path, expected) in [
-        ("", "from-cwd\n"),
-        (".", "from-cwd\n"),
-        ("sub", "from-sub\n"),
-        ("./sub", "from-sub\n"),
-    ] {
-        let assert = wrapper()
-            .current_dir(&cwd)
-            .env("PATH", path)
-            .args(["--config", config_path.to_str().unwrap(), "probe"])
-            .assert()
-            .success();
-        assert_eq!(stdout_of(&assert), expected, "PATH={path:?}");
-    }
+    let assert = wrapper()
+        .env("PATH", &caller)
+        .args(["--config", config_path.to_str().unwrap(), "probe"])
+        .assert()
+        .success();
+    assert_eq!(stdout_of(&assert), "profile\n");
+}
+
+#[test]
+fn show_output_of_a_clean_profile_runs_the_same_and_leaves_the_shell_alone() {
+    let dir = TempDir::new().unwrap();
+    write_executable(dir.path(), "clean-helper", CLEAN_HELPER);
+    let config_path = dir.path().join("config.yaml");
+    fs::write(
+        &config_path,
+        "profiles:\n  probe:\n    command: clean-helper\n    clean: true\n    \
+         env:\n      PROBE: from profile\n",
+    )
+    .unwrap();
+    let path = format!("{}:/usr/bin:/bin", dir.path().display());
+
+    let assert = wrapper()
+        .env("PATH", &path)
+        .args(["--config", config_path.to_str().unwrap(), "show", "probe"])
+        .assert()
+        .success();
+    let script = stdout_of(&assert) + "printf 'SHELL:%s\\n' \"$PROBE\"\n";
+
+    let ran = Command::new("/bin/sh")
+        .args(["-c", &script])
+        .env("PATH", &path)
+        .env("PROBE", "from-shell")
+        .env("SECRET", "leaked")
+        .assert()
+        .success();
+    assert_eq!(
+        stdout_of(&ran),
+        format!("PROBE=from profile\nSECRET=\nPATH={path}\nSHELL:from-shell\n")
+    );
 }
 
 // macOS file systems refuse names that are not UTF-8.
@@ -312,36 +338,6 @@ fn clean_launch_finds_a_command_in_a_folder_that_is_not_utf8() {
     let assert = wrapper()
         .env("PATH", &bin)
         .args(["--config", config_path.to_str().unwrap(), "probe"])
-        .assert()
-        .success();
-    assert_eq!(stdout_of(&assert), "launched\n");
-}
-
-#[test]
-fn clean_launch_works_when_the_current_directory_is_gone() {
-    let dir = TempDir::new().unwrap();
-    let gone = dir.path().join("gone");
-    fs::create_dir(&gone).unwrap();
-    write_executable(dir.path(), "tool", "#!/bin/sh\necho launched\n");
-    let config_path = dir.path().join("config.yaml");
-    fs::write(
-        &config_path,
-        "profiles:\n  probe:\n    command: tool\n    clean: true\n",
-    )
-    .unwrap();
-
-    let assert = Command::new("/bin/sh")
-        .args([
-            "-c",
-            r#"cd "$1" && /bin/rmdir "$1" && exec "$2" --config "$3" probe"#,
-            "sh",
-        ])
-        .args([
-            gone.as_os_str(),
-            assert_cmd::cargo::cargo_bin("agent-wrapper").as_os_str(),
-            config_path.as_os_str(),
-        ])
-        .env("PATH", dir.path())
         .assert()
         .success();
     assert_eq!(stdout_of(&assert), "launched\n");
