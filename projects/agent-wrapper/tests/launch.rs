@@ -209,6 +209,7 @@ fn show_output_runs_a_command_that_looks_like_an_assignment() {
         .success();
     let ran = Command::new("/bin/sh")
         .args(["-c", &stdout_of(&assert)])
+        .env_clear()
         .env("PATH", dir.path())
         .assert()
         .success();
