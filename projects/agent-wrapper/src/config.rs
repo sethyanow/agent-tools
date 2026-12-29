@@ -862,11 +862,11 @@ profiles:
         for (value, hidden) in [
             ("API_KEY=hunter2", "hunter2"),
             ("'hunter2'", "hunter2"),
-            ("40028922", "40028922"),
-            (
-                "340282366920938463463374607431768211400",
-                "340282366920938463463374607431768211400",
-            ),
+            ("40028922", "028922"),
+            ("-40028922", "028922"),
+            ("40.028922", "028922"),
+            ("340282366920938463463374607431768211400", "40282366"),
+            ("-170141183460469231731687303715884105000", "7014118"),
         ] {
             let err = parse(&format!(
                 "profiles:\n  a:\n    command: x\n    env: {value}\n"
@@ -928,19 +928,15 @@ profiles:
     #[test]
     fn a_list_or_map_env_value_names_its_key_and_hides_its_contents() {
         for (value, place, hidden) in [
-            ("[demo-secret]", "line 5 column 16", &["demo-secret"][..]),
+            ("[demo-secret]", "line 5 column 16", "demo-secret"),
+            ("!tag [demo-secret]", "line 5 column 16", "demo-secret"),
             (
-                "!tag [demo-secret]",
-                "line 5 column 16",
-                &["demo-secret"][..],
-            ),
-            (
-                "\n        nested: demo-secret",
+                "\n        private_key: demo-secret",
                 "line 6 column 9",
-                &["nested", "demo-secret"][..],
+                "demo-secret",
             ),
-            ("[1, 2]", "line 5 column 16", &["1, 2"][..]),
-            ("\n        nested: 1", "line 6 column 9", &["nested"][..]),
+            ("[928137]", "line 5 column 16", "928137"),
+            ("\n        private_key: 928137", "line 6 column 9", "928137"),
         ] {
             let err = parse(&format!(
                 "profiles:\n  a:\n    command: x\n    env:\n      API_KEY: {value}\n"
@@ -950,12 +946,10 @@ profiles:
                 err.contains("profiles.a.env.API_KEY") && err.contains(place),
                 "should name key and place for {value:?}, got: {err}"
             );
-            for part in hidden {
-                assert!(
-                    !err.contains(part),
-                    "should not quote {part:?} for {value:?}, got: {err}"
-                );
-            }
+            assert!(
+                !err.contains(hidden) && !err.contains("private_key"),
+                "should not reveal the contents of {value:?}, got: {err}"
+            );
         }
     }
 
@@ -1022,32 +1016,19 @@ profiles:
 
     #[test]
     fn config_path_prefers_an_absolute_xdg_config_home_over_home() {
-        use std::ffi::OsString;
-
-        let env = |pairs: &[(&str, &str)]| {
-            pairs
-                .iter()
-                .map(|(name, value)| (OsString::from(name), OsString::from(value)))
-                .collect::<Env>()
-        };
-        for (vars, expected) in [
-            (
-                vec![("XDG_CONFIG_HOME", "/x"), ("HOME", "/h")],
-                "/x/agent-wrapper/config.yaml",
-            ),
-            (
-                vec![("XDG_CONFIG_HOME", ""), ("HOME", "/h")],
-                "/h/.config/agent-wrapper/config.yaml",
-            ),
-            (
-                vec![("XDG_CONFIG_HOME", "relative"), ("HOME", "/h")],
-                "/h/.config/agent-wrapper/config.yaml",
-            ),
+        for (xdg, expected) in [
+            ("/x", "/x/agent-wrapper/config.yaml"),
+            ("", "/h/.config/agent-wrapper/config.yaml"),
+            ("relative", "/h/.config/agent-wrapper/config.yaml"),
         ] {
+            let env = Env::from([
+                ("HOME".into(), "/h".into()),
+                ("XDG_CONFIG_HOME".into(), xdg.into()),
+            ]);
             assert_eq!(
-                config_path(&env(&vars)).unwrap(),
-                PathBuf::from(expected),
-                "{vars:?}"
+                config_path(&env).expect("HOME is set"),
+                Path::new(expected),
+                "XDG_CONFIG_HOME={xdg:?}"
             );
         }
     }

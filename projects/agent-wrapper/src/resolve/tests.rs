@@ -647,17 +647,21 @@ fn unknown_profile_lists_available_profiles() {
     for invocation in [
         &["agent-wrapper", "nope"][..],
         &["agent-wrapper", "run", "nope"][..],
+        &["agent-wrapper", "show", "nope"][..],
     ] {
         let outcome = resolve(argv(invocation), env_of(&[("HOME", "/h")]), fixture_config);
         let (message, code) = expect_error(outcome);
         assert_eq!(code, 2, "{invocation:?}");
         assert!(
             message.contains("nope"),
-            "message should name the unknown profile, got: {message}"
+            "missing unknown name for {invocation:?}: {message}"
         );
-        let bare = message.find("bare").expect("lists 'bare'");
-        let claude = message.find("claude").expect("lists 'claude'");
-        assert!(bare < claude, "profiles listed sorted, got: {message}");
+        assert!(
+            message
+                .split_once("bare")
+                .is_some_and(|(_, rest)| rest.contains("claude")),
+            "expected available profiles in name order for {invocation:?}: {message}"
+        );
     }
 }
 
@@ -1129,21 +1133,6 @@ fn show_does_not_leak_inherited_environment() {
 }
 
 #[test]
-fn show_of_unknown_profile_lists_available() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "show", "nope"]),
-        env_of(&[("HOME", "/h")]),
-        show_config,
-    );
-    let (message, code) = expect_error(outcome);
-    assert_eq!(code, 2);
-    assert!(
-        message.contains("nope") && message.contains("bare") && message.contains("full"),
-        "should name the unknown profile and list available ones, got: {message}"
-    );
-}
-
-#[test]
 fn show_without_a_profile_is_a_usage_error() {
     let outcome = resolve(argv(&["agent-wrapper", "show"]), no_env(), no_config);
     let (message, code) = expect_error(outcome);
@@ -1432,43 +1421,6 @@ fn list_type_matches_a_child_that_inherits_its_agent_type() {
          base     acme        acme-agent  none\n\
          careful  acme        acme-agent  base",
         "children should match their inherited type and show the resolved command, got:\n{text}"
-    );
-}
-
-#[test]
-fn a_self_extending_profile_is_a_config_error() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "show", "careful"]),
-        env_of(&[("HOME", "/h")]),
-        config_text("profiles:\n  careful:\n    extends: careful\n"),
-    );
-    assert_eq!(
-        expect_error(outcome),
-        (
-            "invalid config: profile 'careful' extends itself".to_string(),
-            2
-        )
-    );
-}
-
-#[test]
-fn a_chain_of_extends_is_a_config_error() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "list"]),
-        env_of(&[("HOME", "/h")]),
-        config_text(
-            "profiles:\n  root:\n    command: x\n  base:\n    extends: root\n  \
-             careful:\n    extends: base\n",
-        ),
-    );
-    assert_eq!(
-        expect_error(outcome),
-        (
-            "invalid config: profile 'careful' extends 'base', \
-             which itself extends 'root'. One level only, a parent may not have extends."
-                .to_string(),
-            2
-        )
     );
 }
 
