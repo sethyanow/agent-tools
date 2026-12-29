@@ -424,6 +424,10 @@ fn env_command_line(dry_run: &DryRun, inherits_path: bool) -> Result<String, Out
             .map(|(key, value)| format!("{key}={}", shell::quote(value))),
     );
     if dry_run.command.starts_with('-') && !inherits_path && dry_run.env.is_empty() {
+        // GNU `env` treats a standalone `-` as `-i` even after `--`.
+        if dry_run.command == "-" {
+            return Err(show_error("`env` reads '-' as `-i`"));
+        }
         words.push("--".to_string());
     }
     words.push(command_line(dry_run));

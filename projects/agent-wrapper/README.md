@@ -35,7 +35,7 @@ Launch a profile by its name. Everything after the name goes to the agent:
 $ agent-wrapper claude-fast --resume
 ```
 
-Print what a profile would run, as commands you can paste into sh, bash or zsh:
+Print what a profile would run, as a command you can paste into sh, bash or zsh:
 
 ```console
 $ agent-wrapper show claude-fast

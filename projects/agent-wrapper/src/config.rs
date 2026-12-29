@@ -219,19 +219,15 @@ struct RawConfig {
 
 fn format_yaml_error(err: serde_path_to_error::Error<yaml_serde::Error>) -> String {
     let mut segments = err.path().iter();
-    let Some(Segment::Map { key }) = segments.next() else {
+    let (
+        Some(Segment::Map { key: root }),
+        Some(Segment::Map { key: profile }),
+        Some(Segment::Map { key: field }),
+    ) = (segments.next(), segments.next(), segments.next())
+    else {
         return err.into_inner().to_string();
     };
-    if key != "profiles" {
-        return err.into_inner().to_string();
-    }
-    let Some(Segment::Map { key: profile }) = segments.next() else {
-        return err.into_inner().to_string();
-    };
-    let Some(Segment::Map { key }) = segments.next() else {
-        return err.into_inner().to_string();
-    };
-    if key != "env" {
+    if root != "profiles" || field != "env" {
         return err.into_inner().to_string();
     }
 
@@ -918,8 +914,10 @@ profiles:
             let err =
                 parse(&format!("profiles:\n  a:\n    command: x\n    env:{env}\n")).unwrap_err();
             assert!(
-                err.contains("profiles.a.env") && err.contains(place),
-                "should give the place in {env}, got: {err}"
+                err.contains("profiles.a.env")
+                    && err.contains("cannot contain '='")
+                    && err.contains(place),
+                "should give the place and '=' guidance in {env}, got: {err}"
             );
             assert!(!err.contains("hunter2"), "should not quote it, got: {err}");
         }

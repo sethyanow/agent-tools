@@ -675,18 +675,49 @@ fn show_with_env_rejects_a_command_that_env_reads_as_a_variable() {
 }
 
 #[test]
-fn show_of_a_clean_launch_separates_a_leading_dash_command_when_no_vars_precede_it() {
-    let config = config_text("profiles:\n  p:\n    command: -helper\n    clean: true\n");
-    let outcome = resolve(
+fn show_of_a_clean_launch_handles_a_leading_dash_command() {
+    let bare_dash = config_text("profiles:\n  p:\n    command: -helper\n    clean: true\n");
+    assert_eq!(
+        expect_output(resolve(
+            argv(&["agent-wrapper", "show", "p"]),
+            env_of(&[("HOME", "/h")]),
+            &bare_dash,
+        )),
+        "command -p env -i -- -helper"
+    );
+    assert_eq!(
+        expect_output(resolve(
+            argv(&["agent-wrapper", "show", "p"]),
+            env_of(&[("HOME", "/h"), ("PATH", "/bin")]),
+            bare_dash,
+        )),
+        r#"command -p env -i PATH="$PATH" -helper"#
+    );
+
+    let with_env = config_text(
+        "profiles:\n  p:\n    command: -helper\n    clean: true\n    env:\n      K: v\n",
+    );
+    assert_eq!(
+        expect_output(resolve(
+            argv(&["agent-wrapper", "show", "p"]),
+            env_of(&[("HOME", "/h")]),
+            with_env,
+        )),
+        "command -p env -i K=v -helper"
+    );
+
+    let single_dash = config_text("profiles:\n  p:\n    command: '-'\n    clean: true\n");
+    let (message, code) = expect_error(resolve(
         argv(&["agent-wrapper", "show", "p"]),
         env_of(&[("HOME", "/h")]),
-        config,
-    );
-    assert_eq!(expect_output(outcome), "command -p env -i -- -helper");
+        single_dash,
+    ));
+    assert_eq!(code, 2);
+    assert!(message.contains("show --json"), "{message}");
 }
 
 #[test]
-fn show_with_no_clean_flag_keeps_the_bare_command() {
+fn show_with_no_clean_flag_omits_env_i() {
     let outcome = resolve(
         argv(&["agent-wrapper", "--no-clean", "show", "cleaned"]),
         env_of(&[("HOME", "/h"), ("PATH", "/usr/bin")]),
@@ -1241,7 +1272,7 @@ fn show_config(_: &Path) -> Result<String, io::Error> {
 }
 
 #[test]
-fn show_renders_env_lines_then_the_shell_quoted_command() {
+fn show_renders_env_and_command_as_one_env_command() {
     let outcome = resolve(
         argv(&["agent-wrapper", "show", "full"]),
         env_of(&[("HOME", "/h")]),

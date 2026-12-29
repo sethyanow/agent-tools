@@ -338,7 +338,6 @@ fn show_output_of_a_normal_profile_preserves_caller_shell_readonly_vars_and_rest
     )
     .unwrap();
 
-    // Restricted PATH (without /usr/bin) + readonly shell variable + caller variable preservation.
     let shown = stdout_of(
         &wrapper()
             .args(["--config", config_path.to_str().unwrap(), "show", "normal"])
@@ -362,7 +361,6 @@ fn show_output_of_a_normal_profile_preserves_caller_shell_readonly_vars_and_rest
         "BIN=caller ROUTE=profile RO_VAR=profile-ro\nAFTER:caller:caller-ro\n"
     );
 
-    // Profile PATH overrides caller PATH even when caller PATH lacks /usr/bin.
     let shown_path = stdout_of(
         &wrapper()
             .args([

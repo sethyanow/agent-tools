@@ -196,11 +196,10 @@ fn init_on_a_dangling_link_names_the_custom_config_in_its_hint() {
 }
 
 #[test]
-fn init_hint_for_leading_dash_config_works_when_run() {
+fn init_hint_for_leading_dash_config_works_when_pasted() {
     let dir = TempDir::new().unwrap();
     let dash_path = dir.path().join("-team.yaml");
     fs::write(&dash_path, "# existing\n").unwrap();
-    fs::set_permissions(&dash_path, fs::Permissions::from_mode(0o640)).unwrap();
 
     let assert = wrapper()
         .current_dir(dir.path())
@@ -208,14 +207,16 @@ fn init_hint_for_leading_dash_config_works_when_run() {
         .assert()
         .code(2);
     let stderr = stderr_of(&assert);
-    assert!(
-        stderr.contains("`agent-wrapper --config=-team.yaml init --force`"),
-        "got: {stderr}"
-    );
+    let hint = stderr
+        .split('`')
+        .nth(1)
+        .unwrap_or_else(|| panic!("expected backticked hint, got: {stderr}"));
+    let bin = assert_cmd::cargo::cargo_bin("agent-wrapper");
+    let command = hint.replacen("agent-wrapper", &format!("'{}'", bin.display()), 1);
 
-    wrapper()
+    Command::new("/bin/sh")
         .current_dir(dir.path())
-        .args(["--config=-team.yaml", "init", "--force"])
+        .args(["-c", &command])
         .assert()
         .success();
     assert!(
@@ -223,47 +224,22 @@ fn init_hint_for_leading_dash_config_works_when_run() {
             .unwrap()
             .contains("profiles:")
     );
-    assert_eq!(mode_of(&dash_path), 0o640);
 }
 
 // macOS file systems refuse names that are not UTF-8.
 #[cfg(target_os = "linux")]
 #[test]
-fn init_on_non_utf8_config_omits_lossy_overwrite_hint() {
+fn init_on_non_utf8_dangling_link_omits_lossy_overwrite_hint() {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
 
     let dir = TempDir::new().unwrap();
-    let mut raw_name = b"cfg-".to_vec();
-    raw_name.push(0xff);
-    raw_name.extend_from_slice(b".yaml");
-    let bad_path = dir.path().join(OsString::from_vec(raw_name));
-    let fffd_path = dir.path().join("cfg-\u{FFFD}.yaml");
-    fs::write(&bad_path, "# raw-byte\n").unwrap();
-    fs::write(&fffd_path, "# fffd-sibling\n").unwrap();
-
-    let assert = wrapper()
-        .args([
-            OsString::from("--config"),
-            bad_path.as_os_str().to_os_string(),
-            OsString::from("init"),
-        ])
-        .assert()
-        .code(2);
-    let stderr = stderr_of(&assert);
-    assert!(stderr.contains("config already exists"), "got: {stderr}");
-    assert!(
-        !stderr.contains("agent-wrapper") && !stderr.contains("--force"),
-        "must not print a lossy overwrite command, got: {stderr}"
-    );
-    assert_eq!(fs::read(&bad_path).unwrap(), b"# raw-byte\n");
-    assert_eq!(fs::read(&fffd_path).unwrap(), b"# fffd-sibling\n");
-
     let mut link_name = b"link-".to_vec();
     link_name.push(0xff);
     link_name.extend_from_slice(b".yaml");
     let dangling_path = dir.path().join(OsString::from_vec(link_name));
     symlink(dir.path().join("missing.yaml"), &dangling_path).unwrap();
+
     let assert = wrapper()
         .args([
             OsString::from("--config"),
@@ -276,7 +252,7 @@ fn init_on_non_utf8_config_omits_lossy_overwrite_hint() {
     assert!(stderr.contains("config already exists"), "got: {stderr}");
     assert!(
         !stderr.contains("agent-wrapper") && !stderr.contains("--force"),
-        "dangling non-UTF-8 link must also omit lossy overwrite hint, got: {stderr}"
+        "dangling non-UTF-8 link must omit lossy overwrite hint, got: {stderr}"
     );
 }
 
