@@ -377,12 +377,13 @@ fn show_profile(
             "'{name}' is not a portable variable name"
         )));
     }
-    if !profile.clean {
-        return Ok(Outcome::Output(export_script(&dry_run)));
+    if !profile.clean && dry_run.env.is_empty() {
+        return Ok(Outcome::Output(command_line(&dry_run)));
     }
-    let inherits_path =
-        plan.env.contains_key(OsStr::new("PATH")) && !profile.env.contains_key("PATH");
-    clean_command_line(&dry_run, inherits_path).map(Outcome::Output)
+    let inherits_path = profile.clean
+        && plan.env.contains_key(OsStr::new("PATH"))
+        && !profile.env.contains_key("PATH");
+    env_command_line(&dry_run, profile.clean, inherits_path).map(Outcome::Output)
 }
 
 fn show_error(reason: &str) -> Outcome {
@@ -392,7 +393,7 @@ fn show_error(reason: &str) -> Outcome {
     ))
 }
 
-fn clean_command_line(dry_run: &DryRun, inherits_path: bool) -> Result<String, Outcome> {
+fn env_command_line(dry_run: &DryRun, clean: bool, inherits_path: bool) -> Result<String, Outcome> {
     // `env` takes every word with a `=` before the command as a variable, and
     // has no way to mark where the command starts.
     if dry_run.command.contains('=') {
@@ -401,9 +402,14 @@ fn clean_command_line(dry_run: &DryRun, inherits_path: bool) -> Result<String, O
             dry_run.command
         )));
     }
-    let mut words = vec!["env -i".to_string()];
-    if inherits_path {
-        words.push(r#"PATH="$PATH""#.to_string());
+    // `command -p` finds `env` on the system default path even when the
+    // caller's PATH is restricted, while passing the caller's PATH through.
+    let mut words = vec!["command -p env".to_string()];
+    if clean {
+        words.push("-i".to_string());
+        if inherits_path {
+            words.push(r#"PATH="$PATH""#.to_string());
+        }
     }
     words.extend(
         dry_run
@@ -411,20 +417,11 @@ fn clean_command_line(dry_run: &DryRun, inherits_path: bool) -> Result<String, O
             .iter()
             .map(|(key, value)| format!("{key}={}", shell::quote(value))),
     );
+    if dry_run.command.starts_with('-') && !inherits_path && dry_run.env.is_empty() {
+        words.push("--".to_string());
+    }
     words.push(command_line(dry_run));
     Ok(words.join(" "))
-}
-
-fn export_script(dry_run: &DryRun) -> String {
-    // A bare `KEY=value` line sets a shell variable that the command does not
-    // inherit.
-    let mut lines: Vec<String> = dry_run
-        .env
-        .iter()
-        .map(|(key, value)| format!("export {key}={}", shell::quote(value)))
-        .collect();
-    lines.push(command_line(dry_run));
-    lines.join("\n")
 }
 
 fn command_line(dry_run: &DryRun) -> String {
