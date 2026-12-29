@@ -358,28 +358,75 @@ fn init_aborts_when_config_already_exists() {
 
 #[test]
 fn init_hints_repeat_the_config_flag() {
-    let custom = &["agent-wrapper", "--config", "/tmp/my config.yaml"][..];
+    for (custom, quoted) in [
+        (
+            &["agent-wrapper", "--config", "/tmp/my config.yaml"][..],
+            "'/tmp/my config.yaml'",
+        ),
+        (&["agent-wrapper", "--config=-team.yaml"][..], "-team.yaml"),
+    ] {
+        let existing = resolve(
+            argv(&[custom, &["init"]].concat()),
+            env_of(&[("HOME", "/h")]),
+            config_text("profiles:\n"),
+        );
+        let (message, _) = expect_error(existing);
+        assert!(
+            message.contains(&format!("`agent-wrapper --config={quoted} init --force`")),
+            "got: {message}"
+        );
+
+        let missing = resolve(
+            argv(&[custom, &["list"]].concat()),
+            env_of(&[("HOME", "/h")]),
+            no_config,
+        );
+        let (message, _) = expect_error(missing);
+        assert!(
+            message.contains(&format!("`agent-wrapper --config={quoted} init`")),
+            "got: {message}"
+        );
+    }
+}
+
+#[test]
+fn init_hints_are_omitted_for_non_utf8_config_paths() {
+    let bad = non_utf8();
 
     let existing = resolve(
-        argv(&[custom, &["init"]].concat()),
+        vec![
+            OsString::from("agent-wrapper"),
+            OsString::from("--config"),
+            bad.clone(),
+            OsString::from("init"),
+        ],
         env_of(&[("HOME", "/h")]),
         config_text("profiles:\n"),
     );
-    let (message, _) = expect_error(existing);
+    let (message, code) = expect_error(existing);
+    assert_eq!(code, 2);
+    assert!(message.contains("config already exists"), "got: {message}");
     assert!(
-        message.contains("`agent-wrapper --config '/tmp/my config.yaml' init --force`"),
-        "got: {message}"
+        !message.contains("agent-wrapper") && !message.contains("--force"),
+        "must omit lossy overwrite hint, got: {message}"
     );
 
     let missing = resolve(
-        argv(&[custom, &["list"]].concat()),
+        vec![
+            OsString::from("agent-wrapper"),
+            OsString::from("--config"),
+            bad,
+            OsString::from("list"),
+        ],
         env_of(&[("HOME", "/h")]),
         no_config,
     );
-    let (message, _) = expect_error(missing);
+    let (message, code) = expect_error(missing);
+    assert_eq!(code, 2);
+    assert!(message.contains("no config found"), "got: {message}");
     assert!(
-        message.contains("`agent-wrapper --config '/tmp/my config.yaml' init`"),
-        "got: {message}"
+        !message.contains("agent-wrapper") && !message.contains("init"),
+        "must omit lossy init hint, got: {message}"
     );
 }
 
