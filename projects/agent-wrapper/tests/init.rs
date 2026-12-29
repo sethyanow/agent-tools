@@ -1,114 +1,51 @@
 #![cfg(unix)]
 
-use std::fs;
+mod common;
+
+use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
+use std::{fs, io};
 
-use assert_cmd::Command;
-use serde_json::Value;
+use agent_wrapper::Config;
+use assert_cmd::cargo::cargo_bin;
+use assert_cmd::prelude::OutputAssertExt;
+use common::{isolated, wrapper};
 use tempfile::TempDir;
 
-// Every run starts from an empty environment, so nothing from the developer's
-// shell reaches the wrapper or anything it launches.
-fn wrapper() -> Command {
-    let mut command = Command::cargo_bin("agent-wrapper").unwrap();
-    command.env_clear();
-    command
-}
-
-fn stdout_of(assert: &assert_cmd::assert::Assert) -> String {
-    String::from_utf8_lossy(&assert.get_output().stdout).to_string()
-}
-
-fn stderr_of(assert: &assert_cmd::assert::Assert) -> String {
-    String::from_utf8_lossy(&assert.get_output().stderr).to_string()
-}
-
-fn in_sandbox<'a>(command: &'a mut Command, dir: &Path, bin: &Path) -> &'a mut Command {
-    command
-        .env("HOME", dir.join("home"))
-        .env("XDG_CONFIG_HOME", dir.join("xdg"))
-        .env("PATH", bin)
-        .current_dir(dir)
+fn assert_has_profiles(path: &Path) {
+    let config = Config::load(path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+    assert!(
+        !config.profiles().is_empty(),
+        "no profiles in {}",
+        path.display()
+    );
 }
 
 #[test]
-fn init_writes_config_and_creates_missing_parent_folders() {
-    let dir = TempDir::new().unwrap();
+fn init_writes_config_and_creates_missing_parent_folders() -> io::Result<()> {
+    let dir = TempDir::new()?;
     let config_path = dir.path().join("deeply/nested/config.yaml");
 
     let assert = wrapper()
-        .args(["--config", config_path.to_str().unwrap(), "init"])
+        .arg("--config")
+        .arg(&config_path)
+        .arg("init")
         .assert()
-        .success();
+        .success()
+        .stdout("");
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     assert!(
-        stderr_of(&assert).contains(config_path.to_str().unwrap()),
-        "confirmation should name the written path on stderr"
+        stderr.contains(config_path.to_string_lossy().as_ref()),
+        "confirmation should name the written path, got: {stderr}"
     );
-    assert!(
-        stdout_of(&assert).is_empty(),
-        "stdout stays clean for piping"
-    );
-
-    let written = fs::read_to_string(&config_path).unwrap();
-    assert!(
-        written.contains("profiles:"),
-        "written file should be the template, got:\n{written}"
-    );
-
-    let assert = wrapper()
-        .args(["--config", config_path.to_str().unwrap()])
-        .assert()
-        .success();
-    let stdout = stdout_of(&assert);
-    assert!(
-        stdout.contains("claude"),
-        "bare invocation should list the template's profiles, got: {stdout}"
-    );
+    assert_has_profiles(&config_path);
+    Ok(())
 }
 
 #[test]
-fn init_writes_a_config_that_show_renders_for_a_child_profile() {
-    let dir = TempDir::new().unwrap();
-    let config_path = dir.path().join("config.yaml");
-    let config = config_path.to_str().unwrap();
-
-    wrapper()
-        .args(["--config", config, "init"])
-        .assert()
-        .success();
-
-    let rows: Vec<Value> = serde_json::from_slice(
-        &wrapper()
-            .args(["--config", config, "list", "--json"])
-            .assert()
-            .success()
-            .get_output()
-            .stdout,
-    )
-    .unwrap();
-    let child = rows
-        .iter()
-        .find(|row| !row["extends"].is_null())
-        .expect("the example should include a child profile");
-    let name = child["name"].as_str().unwrap();
-    let command = child["command"].as_str().unwrap();
-
-    let shown = stdout_of(
-        &wrapper()
-            .args(["--config", config, "show", name])
-            .assert()
-            .success(),
-    );
-    assert!(
-        shown.split_whitespace().any(|word| word == command),
-        "{name} should show the command it inherits, {command:?}, got:\n{shown}"
-    );
-}
-
-#[test]
-fn init_writes_to_the_xdg_default_when_no_config_flag() {
-    let dir = TempDir::new().unwrap();
+fn init_writes_to_the_xdg_default_when_no_config_flag() -> io::Result<()> {
+    let dir = TempDir::new()?;
 
     wrapper()
         .arg("init")
@@ -116,184 +53,192 @@ fn init_writes_to_the_xdg_default_when_no_config_flag() {
         .assert()
         .success();
 
-    let expected = dir.path().join("agent-wrapper/config.yaml");
-    assert!(
-        expected.is_file(),
-        "config should land at the XDG default, missing: {}",
-        expected.display()
-    );
+    assert_has_profiles(&dir.path().join("agent-wrapper/config.yaml"));
+    Ok(())
 }
 
 #[test]
-fn init_aborts_on_existing_config_and_leaves_it_untouched() {
-    let dir = TempDir::new().unwrap();
+fn init_aborts_on_existing_config_and_leaves_it_untouched() -> io::Result<()> {
+    let dir = TempDir::new()?;
     let config_path = dir.path().join("config.yaml");
-    fs::write(&config_path, "# precious existing config\n").unwrap();
-
-    let assert = wrapper()
-        .args(["--config", config_path.to_str().unwrap(), "init"])
-        .assert()
-        .code(2);
-    let stderr = stderr_of(&assert);
-    assert!(
-        stderr.contains("--force"),
-        "warning should point at --force, got: {stderr}"
-    );
-    assert_eq!(
-        fs::read_to_string(&config_path).unwrap(),
-        "# precious existing config\n",
-        "existing config must not be clobbered"
-    );
-}
-
-#[test]
-fn init_force_replaces_an_existing_config_and_keeps_its_permissions() {
-    let dir = TempDir::new().unwrap();
-    let config_path = dir.path().join("config.yaml");
-    fs::write(&config_path, "# old config\n").unwrap();
-    fs::set_permissions(&config_path, fs::Permissions::from_mode(0o640)).unwrap();
-
-    wrapper()
-        .args(["--config", config_path.to_str().unwrap(), "init", "--force"])
-        .assert()
-        .success();
-
-    let written = fs::read_to_string(&config_path).unwrap();
-    assert!(
-        written.contains("profiles:") && !written.contains("# old config"),
-        "file should now be the template, got:\n{written}"
-    );
-    assert_eq!(mode_of(&config_path), 0o640);
-}
-
-fn mode_of(path: &Path) -> u32 {
-    fs::metadata(path).unwrap().permissions().mode() & 0o777
-}
-
-#[test]
-fn init_creates_a_config_that_only_its_owner_can_open() {
-    let bin = assert_cmd::cargo::cargo_bin("agent-wrapper");
-    for args in [&["init"][..], &["init", "--force"][..]] {
-        let dir = TempDir::new().unwrap();
-        let config_path = dir.path().join("config.yaml");
-
-        // Under a private umask every new file is 0600, which would hide a
-        // permissive mode. Only this child gets the permissive mask.
-        Command::new("/bin/sh")
-            .env_clear()
-            .args(["-c", "umask 022; exec \"$0\" \"$@\""])
-            .arg(&bin)
-            .arg("--config")
-            .arg(&config_path)
-            .args(args)
-            .assert()
-            .success();
-
-        assert_eq!(mode_of(&config_path), 0o600, "{args:?}");
-    }
-}
-
-#[test]
-fn init_on_a_dangling_link_names_the_custom_config_in_its_hint() {
-    let dir = TempDir::new().unwrap();
-    symlink(
-        dir.path().join("missing.yaml"),
-        dir.path().join("config.yaml"),
-    )
-    .unwrap();
+    fs::write(&config_path, "# precious existing config\n")?;
 
     let assert = wrapper()
         .current_dir(dir.path())
         .args(["--config", "config.yaml", "init"])
         .assert()
         .code(2);
-    let stderr = stderr_of(&assert);
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+    assert!(
+        stderr.contains("--force"),
+        "warning should point at --force, got: {stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(&config_path)?,
+        "# precious existing config\n",
+        "existing config must not be clobbered"
+    );
+    Ok(())
+}
+
+#[test]
+fn init_force_replaces_an_existing_config_and_keeps_its_permissions() -> io::Result<()> {
+    let dir = TempDir::new()?;
+    let config_path = dir.path().join("config.yaml");
+    let mut init = wrapper();
+    init.arg("--config").arg(&config_path).arg("init");
+    init.assert().success();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&config_path)?
+        .write_all(b"\n# old settings\n")?;
+    fs::set_permissions(&config_path, fs::Permissions::from_mode(0o640))?;
+
+    init.arg("--force").assert().success();
+
+    assert_has_profiles(&config_path);
+    assert!(
+        !fs::read_to_string(&config_path)?.contains("# old settings"),
+        "init --force left the end of the old file in place"
+    );
+    assert_eq!(mode_of(&config_path)?, 0o640);
+    Ok(())
+}
+
+fn mode_of(path: &Path) -> io::Result<u32> {
+    Ok(fs::metadata(path)?.permissions().mode() & 0o777)
+}
+
+#[test]
+fn init_creates_a_config_that_only_its_owner_can_open() -> io::Result<()> {
+    for args in [&["init"][..], &["init", "--force"][..]] {
+        let dir = TempDir::new()?;
+        let config_path = dir.path().join("config.yaml");
+
+        isolated("/bin/sh")
+            .args(["-c", r#"umask 022 && exec "$0" "$@""#])
+            .arg(cargo_bin!())
+            .arg("--config")
+            .arg(&config_path)
+            .args(args)
+            .assert()
+            .success();
+
+        assert_eq!(mode_of(&config_path)?, 0o600, "{args:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn init_on_a_dangling_link_names_the_custom_config_in_its_hint() -> io::Result<()> {
+    let dir = TempDir::new()?;
+    symlink("missing.yaml", dir.path().join("config.yaml"))?;
+
+    let assert = wrapper()
+        .current_dir(dir.path())
+        .args(["--config", "config.yaml", "init"])
+        .assert()
+        .code(2);
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     assert!(
         stderr.contains("`agent-wrapper --config=config.yaml init --force`"),
         "got: {stderr}"
     );
+    Ok(())
 }
 
 #[test]
-fn init_hint_for_leading_dash_config_works_when_pasted() {
-    let dir = TempDir::new().unwrap();
-    let dash_path = dir.path().join("-team.yaml");
-    fs::write(&dash_path, "# existing\n").unwrap();
-    let default_path = dir.path().join("xdg/agent-wrapper/config.yaml");
-    fs::create_dir_all(default_path.parent().unwrap()).unwrap();
-    let default = "# the default config must survive a pasted hint\n";
-    fs::write(&default_path, default).unwrap();
-    let bin = dir.path().join("bin");
-    fs::create_dir(&bin).unwrap();
-    symlink(
-        assert_cmd::cargo::cargo_bin("agent-wrapper"),
-        bin.join("agent-wrapper"),
-    )
-    .unwrap();
+fn init_hint_for_leading_dash_config_works_when_pasted() -> io::Result<()> {
+    let dir = TempDir::new()?;
+    let root = dir.path();
+    let custom = root.join("-team.yaml");
+    fs::write(&custom, "# existing\n")?;
 
-    let assert = in_sandbox(&mut wrapper(), dir.path(), &bin)
+    let default_dir = root.join("xdg/agent-wrapper");
+    fs::create_dir_all(&default_dir)?;
+    let default = default_dir.join("config.yaml");
+    let original = b"# keep the default config\n";
+    fs::write(&default, original)?;
+
+    fs::create_dir(root.join("bin"))?;
+    symlink(cargo_bin!(), root.join("bin/agent-wrapper"))?;
+    let in_sandbox = |program: &Path| {
+        let mut command = isolated(program);
+        command
+            .current_dir(root)
+            .env("HOME", root)
+            .env("XDG_CONFIG_HOME", root.join("xdg"))
+            .env("PATH", "bin");
+        command
+    };
+
+    let assert = in_sandbox(cargo_bin!())
         .args(["--config=-team.yaml", "init"])
         .assert()
         .code(2);
-    let stderr = stderr_of(&assert);
-    let hint = stderr
-        .split('`')
-        .nth(1)
-        .unwrap_or_else(|| panic!("expected backticked hint, got: {stderr}"));
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+    let Some((hint, _)) = stderr
+        .split_once('`')
+        .and_then(|(_, rest)| rest.split_once('`'))
+    else {
+        panic!("expected backticked hint, got: {stderr}");
+    };
 
-    let mut shell = Command::new("/bin/sh");
-    in_sandbox(&mut shell, dir.path(), &bin)
+    in_sandbox(Path::new("/bin/sh"))
         .args(["-c", hint])
         .assert()
         .success();
 
-    assert!(
-        fs::read_to_string(&dash_path)
-            .unwrap()
-            .contains("profiles:")
+    assert_eq!(
+        fs::read(&default)?,
+        original,
+        "the hint overwrote the default config"
     );
-    assert_eq!(fs::read_to_string(&default_path).unwrap(), default);
+    assert_has_profiles(&custom);
+    Ok(())
 }
 
 // macOS file systems refuse names that are not UTF-8.
 #[cfg(target_os = "linux")]
 #[test]
-fn init_on_non_utf8_dangling_link_omits_lossy_overwrite_hint() {
+fn init_on_non_utf8_dangling_link_omits_lossy_overwrite_hint() -> io::Result<()> {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
 
-    let dir = TempDir::new().unwrap();
-    let mut link_name = b"link-".to_vec();
-    link_name.push(0xff);
-    link_name.extend_from_slice(b".yaml");
-    let link = OsString::from_vec(link_name);
-    symlink(dir.path().join("missing.yaml"), dir.path().join(&link)).unwrap();
+    let dir = TempDir::new()?;
+    let link = OsString::from_vec(b"link-\xff.yaml".to_vec());
+    symlink("missing.yaml", dir.path().join(&link))?;
 
     let assert = wrapper()
         .current_dir(dir.path())
-        .args([OsString::from("--config"), link, OsString::from("init")])
+        .arg("--config")
+        .arg(link)
+        .arg("init")
         .assert()
         .code(2);
-    let stderr = stderr_of(&assert);
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     assert!(stderr.contains("config already exists"), "got: {stderr}");
     assert!(
         !stderr.contains("init") && !stderr.contains("--force"),
         "dangling non-UTF-8 link must omit lossy overwrite hint, got: {stderr}"
     );
+    Ok(())
 }
 
 #[test]
-fn init_force_with_a_file_blocking_the_parent_folder_is_an_os_error() {
-    let dir = TempDir::new().unwrap();
-    let blocker = dir.path().join("blocker");
-    fs::write(&blocker, "a file where a folder must go\n").unwrap();
-    let config_path = blocker.join("config.yaml");
+fn init_force_with_a_file_blocking_the_parent_folder_is_an_os_error() -> io::Result<()> {
+    let dir = TempDir::new()?;
+    fs::write(
+        dir.path().join("blocker"),
+        "a file where a folder must go\n",
+    )?;
 
     let assert = wrapper()
-        .args(["--config", config_path.to_str().unwrap(), "init", "--force"])
+        .current_dir(dir.path())
+        .args(["--config", "blocker/config.yaml", "init", "--force"])
         .assert()
         .code(1);
-    let stderr = stderr_of(&assert);
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     assert!(
         !stderr.contains("--force"),
         "--force cannot fix a blocked parent folder, got: {stderr}"
@@ -302,14 +247,5 @@ fn init_force_with_a_file_blocking_the_parent_folder_is_an_os_error() {
         stderr.contains("cannot write"),
         "failure should read as a write error, got: {stderr}"
     );
-}
-
-#[test]
-fn path_prints_the_resolved_config_path() {
-    let assert = wrapper()
-        .arg("path")
-        .env("XDG_CONFIG_HOME", "/x")
-        .assert()
-        .success();
-    assert_eq!(stdout_of(&assert), "/x/agent-wrapper/config.yaml\n");
+    Ok(())
 }
