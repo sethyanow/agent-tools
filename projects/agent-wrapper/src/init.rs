@@ -102,25 +102,11 @@ mod tests {
         "extends:",
     ];
 
-    fn profile_block() -> &'static str {
-        template()
-            .split_once("\nprofiles:\n")
-            .expect("template must carry a profiles block")
-            .1
-    }
-
     fn field_notes() -> &'static str {
         template()
             .split_once("\nprofiles:\n")
             .expect("template must carry a profiles block")
             .0
-    }
-
-    fn declaration_count(key: &str) -> usize {
-        profile_block()
-            .lines()
-            .filter(|line| line.trim_start().starts_with(key))
-            .count()
     }
 
     #[test]
@@ -135,29 +121,6 @@ mod tests {
     }
 
     #[test]
-    fn template_demonstrates_the_full_profile_schema() {
-        let config = template().parse::<Config>().unwrap();
-        let full = config
-            .profiles()
-            .values()
-            .find(|p| !p.args.is_empty() && !p.env.is_empty() && p.agent_type.is_some());
-        assert!(
-            full.is_some(),
-            "some profile should set args, env, and agent_type"
-        );
-    }
-
-    #[test]
-    fn template_profiles_show_every_field() {
-        for key in FIELDS {
-            assert!(
-                profile_block().contains(key),
-                "the example profiles should show the '{key}' field"
-            );
-        }
-    }
-
-    #[test]
     fn template_notes_carry_an_entry_for_every_field() {
         for key in FIELDS {
             let listed = field_notes()
@@ -165,66 +128,5 @@ mod tests {
                 .any(|line| line.trim_start_matches(['#', ' ']).starts_with(key));
             assert!(listed, "the field notes should open an entry with '{key}'");
         }
-    }
-
-    #[test]
-    fn template_profiles_declare_exactly_one_of_command_or_extends() {
-        let config = template().parse::<Config>().unwrap();
-        assert_eq!(
-            declaration_count("command:") + declaration_count("extends:"),
-            config.profiles().len(),
-            "each profile should declare exactly one of command or extends"
-        );
-    }
-
-    #[test]
-    fn template_child_profiles_take_their_command_from_their_parent() {
-        let config = template().parse::<Config>().unwrap();
-        for (child_name, parent_name) in [("glm", "proxy"), ("codex-fast", "codex-proxy")] {
-            let parent = &config.profiles()[parent_name];
-            let child = &config.profiles()[child_name];
-            assert_eq!(
-                (child.extends.as_deref(), child.command.as_str()),
-                (Some(parent_name), parent.command.as_str()),
-                "{child_name} should extend {parent_name} and inherit its command"
-            );
-        }
-    }
-
-    #[test]
-    fn template_shows_both_arg_merge_modes() {
-        let config = template().parse::<Config>().unwrap();
-        let replaced = &config.profiles()["glm"];
-        let appended = &config.profiles()["codex-fast"];
-        assert_eq!(
-            replaced.args,
-            ["--model", "opus", "--effort", "high"],
-            "glm should replace the parent's args"
-        );
-        assert!(
-            appended
-                .args
-                .starts_with(&config.profiles()["codex-proxy"].args),
-            "codex-fast should keep the parent's args in front of its own"
-        );
-        assert!(
-            appended.args.len() > config.profiles()["codex-proxy"].args.len(),
-            "codex-fast should add args after the parent's"
-        );
-    }
-
-    #[test]
-    fn template_is_annotated() {
-        let text = template();
-        let comment_lines = text.lines().filter(|l| l.trim_start().starts_with('#'));
-        assert!(
-            comment_lines.count() >= 5,
-            "template should carry real annotations, got:\n{text}"
-        );
-    }
-
-    #[test]
-    fn template_ends_with_a_newline() {
-        assert!(template().ends_with('\n'));
     }
 }

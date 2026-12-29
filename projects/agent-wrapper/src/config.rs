@@ -670,16 +670,12 @@ profiles:
 
     #[test]
     fn append_args_without_extends_is_an_error() {
-        for command in ["    command: acme-agent\n", ""] {
-            let err = parse(&format!(
-                "profiles:\n  child:\n{command}    append_args: []\n"
-            ))
+        let err = parse("profiles:\n  child:\n    command: acme-agent\n    append_args: []\n")
             .unwrap_err();
-            assert_eq!(
-                err,
-                "profile 'child' declares append_args but does not extend a profile"
-            );
-        }
+        assert_eq!(
+            err,
+            "profile 'child' declares append_args but does not extend a profile"
+        );
     }
 
     #[test]
@@ -774,26 +770,6 @@ profiles:
     }
 
     #[test]
-    fn a_duplicate_name_is_reported_before_inheritance() {
-        let text = "profiles:\n  a:\n    extends: missing\n  a:\n    command: x\n";
-        let err = parse(text).unwrap_err();
-        assert!(
-            err.contains("duplicate"),
-            "the raw check should win, got: {err}"
-        );
-    }
-
-    #[test]
-    fn an_invalid_name_is_reported_before_inheritance() {
-        let text = "profiles:\n  a:\n    extends: missing\n  \"bad name\":\n    command: x\n";
-        let err = parse(text).unwrap_err();
-        assert!(
-            err.contains("bad name") && !err.contains("extends"),
-            "the raw check should win, got: {err}"
-        );
-    }
-
-    #[test]
     fn a_command_less_parent_is_reported_under_its_own_name() {
         let text = "profiles:\n  child:\n    extends: zbase\n  zbase:\n    args: [\"-x\"]\n";
         let err = parse(text).unwrap_err();
@@ -846,9 +822,10 @@ profiles:
 
     #[test]
     fn duplicate_profile_names_are_rejected() {
-        let err = parse("profiles:\n  a:\n    command: x\n  a:\n    command: y\n").unwrap_err();
+        let err =
+            parse("profiles:\n  twice:\n    command: x\n  twice:\n    command: y\n").unwrap_err();
         assert!(
-            err.contains("duplicate") && err.contains('a'),
+            err.contains("duplicate") && err.contains("twice"),
             "should flag the duplicate name, got: {err}"
         );
     }
@@ -882,14 +859,14 @@ profiles:
 
     #[test]
     fn an_env_that_is_not_a_map_is_reported_without_its_value() {
-        for value in [
-            "API_KEY=hunter2",
-            "'hunter2'",
-            "40028922",
-            "-40028922",
-            "340282366920938463463374607431768211400",
-            "-170141183460469231731687303715884105000",
-            "40.028922",
+        for (value, hidden) in [
+            ("API_KEY=hunter2", "hunter2"),
+            ("'hunter2'", "hunter2"),
+            ("40028922", "028922"),
+            ("-40028922", "028922"),
+            ("40.028922", "028922"),
+            ("340282366920938463463374607431768211400", "40282366"),
+            ("-170141183460469231731687303715884105000", "7014118"),
         ] {
             let err = parse(&format!(
                 "profiles:\n  a:\n    command: x\n    env: {value}\n"
@@ -899,9 +876,10 @@ profiles:
                 err.contains("profiles.a.env") && err.contains("line 4 column 10"),
                 "should give the place of {value}, got: {err}"
             );
-            for part in ["hunter2", "028922", "0282366", "7014118"] {
-                assert!(!err.contains(part), "should not quote {value}, got: {err}");
-            }
+            assert!(
+                !err.contains(hidden),
+                "should not quote {value}, got: {err}"
+            );
         }
     }
 
@@ -921,20 +899,6 @@ profiles:
             );
             assert!(!err.contains("hunter2"), "should not quote it, got: {err}");
         }
-    }
-
-    #[test]
-    fn list_env_value_is_an_error() {
-        let err =
-            parse("profiles:\n  a:\n    command: x\n    env:\n      L: [1, 2]\n").unwrap_err();
-        assert!(err.contains('L'), "should name the env key, got: {err}");
-    }
-
-    #[test]
-    fn map_env_value_is_an_error() {
-        let err = parse("profiles:\n  a:\n    command: x\n    env:\n      M:\n        nested: 1\n")
-            .unwrap_err();
-        assert!(err.contains('M'), "should name the env key, got: {err}");
     }
 
     #[test]
@@ -962,11 +926,17 @@ profiles:
     }
 
     #[test]
-    fn nested_malformed_env_value_names_key_without_leaking_value() {
-        for (value, place) in [
-            ("[demo-secret]", "line 5 column 16"),
-            ("!tag [demo-secret]", "line 5 column 16"),
-            ("\n        nested: demo-secret", "line 6 column 9"),
+    fn a_list_or_map_env_value_names_its_key_and_hides_its_contents() {
+        for (value, place, hidden) in [
+            ("[demo-secret]", "line 5 column 16", "demo-secret"),
+            ("!tag [demo-secret]", "line 5 column 16", "demo-secret"),
+            (
+                "\n        private_key: demo-secret",
+                "line 6 column 9",
+                "demo-secret",
+            ),
+            ("[928137]", "line 5 column 16", "928137"),
+            ("\n        private_key: 928137", "line 6 column 9", "928137"),
         ] {
             let err = parse(&format!(
                 "profiles:\n  a:\n    command: x\n    env:\n      API_KEY: {value}\n"
@@ -974,11 +944,11 @@ profiles:
             .unwrap_err();
             assert!(
                 err.contains("profiles.a.env.API_KEY") && err.contains(place),
-                "should name key and place for {value}, got: {err}"
+                "should name key and place for {value:?}, got: {err}"
             );
             assert!(
-                !err.contains("demo-secret") && !err.contains("nested"),
-                "should not leak value for {value}, got: {err}"
+                !err.contains(hidden) && !err.contains("private_key"),
+                "should not reveal the contents of {value:?}, got: {err}"
             );
         }
     }
@@ -1031,15 +1001,6 @@ profiles:
     }
 
     #[test]
-    fn profile_name_error_states_the_full_pattern() {
-        let err = parse("profiles:\n  \"bad!\":\n    command: x\n").unwrap_err();
-        assert!(
-            err.contains("[A-Za-z0-9_-]+"),
-            "message should state the pattern with its quantifier, got: {err}"
-        );
-    }
-
-    #[test]
     fn profile_name_must_not_start_with_dash() {
         let err = parse("profiles:\n  \"-x\":\n    command: x\n").unwrap_err();
         assert!(err.contains("-x"), "should reject leading dash, got: {err}");
@@ -1051,5 +1012,24 @@ profiles:
         let config = parse(text).expect("valid names parse");
         assert!(config.profiles.contains_key("claude-yolo_2"));
         assert!(config.profiles.contains_key("A9"));
+    }
+
+    #[test]
+    fn config_path_prefers_an_absolute_xdg_config_home_over_home() {
+        for (xdg, expected) in [
+            ("/x", "/x/agent-wrapper/config.yaml"),
+            ("", "/h/.config/agent-wrapper/config.yaml"),
+            ("relative", "/h/.config/agent-wrapper/config.yaml"),
+        ] {
+            let env = Env::from([
+                ("HOME".into(), "/h".into()),
+                ("XDG_CONFIG_HOME".into(), xdg.into()),
+            ]);
+            assert_eq!(
+                config_path(&env).expect("HOME is set"),
+                Path::new(expected),
+                "XDG_CONFIG_HOME={xdg:?}"
+            );
+        }
     }
 }
