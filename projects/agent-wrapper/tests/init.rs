@@ -71,7 +71,7 @@ fn init_writes_a_child_profile_that_shows_its_inherited_command() {
         .success();
     let stdout = stdout_of(&assert);
     assert!(
-        stdout.starts_with("command -p env ANTHROPIC_AUTH_TOKEN='<your_api_key>' "),
+        stdout.starts_with("/usr/bin/env ANTHROPIC_AUTH_TOKEN='<your_api_key>' "),
         "glm should inherit the proxy env, got:\n{stdout}"
     );
     assert!(

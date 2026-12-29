@@ -39,7 +39,7 @@ Print what a profile would run, as a command you can paste into sh, bash or zsh:
 
 ```console
 $ agent-wrapper show claude-fast
-command -p env MAX_THINKING_TOKENS=4096 claude --model haiku
+/usr/bin/env MAX_THINKING_TOKENS=4096 claude --model haiku
 ```
 
 `agent-wrapper list` prints every profile with its parent. `agent-wrapper --help` has the other commands and flags.

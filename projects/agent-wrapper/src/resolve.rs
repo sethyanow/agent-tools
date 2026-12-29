@@ -408,9 +408,9 @@ fn env_command_line(dry_run: &DryRun, inherits_path: bool) -> Result<String, Out
             dry_run.command
         )));
     }
-    // `command -p` finds `env` on the system default path even when the
-    // caller's PATH is restricted, while passing the caller's PATH through.
-    let mut words = vec!["command -p env".to_string()];
+    // `/usr/bin/env` works when PATH is restricted and avoids macOS `/bin/sh`
+    // (Bash 3.2) overwriting the child's PATH under `command -p`.
+    let mut words = vec!["/usr/bin/env".to_string()];
     if dry_run.clean {
         words.push("-i".to_string());
         if inherits_path {

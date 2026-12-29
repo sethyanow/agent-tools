@@ -178,7 +178,7 @@ fn show_output_is_a_runnable_script_that_does_not_launch() {
         "show must not launch the command, got:\n{script}"
     );
     assert!(
-        script.starts_with("command -p env PROBE='from profile' "),
+        script.starts_with("/usr/bin/env PROBE='from profile' "),
         "env must be passed to the command via env, got:\n{script}"
     );
 
@@ -347,7 +347,7 @@ fn show_output_of_a_normal_profile_preserves_caller_shell_readonly_vars_and_rest
             .success(),
     );
     let script = format!(
-        "readonly RO_VAR=caller-ro\n{shown}printf 'AFTER:%s:%s\\n' \"$ROUTE\" \"$RO_VAR\"\n"
+        "readonly RO_VAR=caller-ro\n{shown}status=$?\nprintf 'AFTER:%s:%s\\n' \"$ROUTE\" \"$RO_VAR\"\nexit \"$status\"\n"
     );
     let ran = Command::new("/bin/sh")
         .args(["-c", &script])

@@ -607,11 +607,11 @@ fn show_of_a_clean_launch_is_one_env_command() {
     for (env, rendered) in [
         (
             env_of(&[("HOME", "/h"), ("PATH", "/bin")]),
-            r#"command -p env -i PATH="$PATH" ONLY=mine helper --go"#,
+            r#"/usr/bin/env -i PATH="$PATH" ONLY=mine helper --go"#,
         ),
         (
             env_of(&[("HOME", "/h")]),
-            "command -p env -i ONLY=mine helper --go",
+            "/usr/bin/env -i ONLY=mine helper --go",
         ),
     ] {
         let outcome = resolve(
@@ -635,7 +635,7 @@ fn show_of_a_clean_launch_prints_the_profile_path() {
     );
     assert_eq!(
         expect_output(outcome),
-        "command -p env -i PATH='/opt/my agents' helper"
+        "/usr/bin/env -i PATH='/opt/my agents' helper"
     );
 }
 
@@ -683,7 +683,7 @@ fn show_of_a_clean_launch_handles_a_leading_dash_command() {
             env_of(&[("HOME", "/h")]),
             &bare_dash,
         )),
-        "command -p env -i -- -helper"
+        "/usr/bin/env -i -- -helper"
     );
     assert_eq!(
         expect_output(resolve(
@@ -691,7 +691,7 @@ fn show_of_a_clean_launch_handles_a_leading_dash_command() {
             env_of(&[("HOME", "/h"), ("PATH", "/bin")]),
             bare_dash,
         )),
-        r#"command -p env -i PATH="$PATH" -helper"#
+        r#"/usr/bin/env -i PATH="$PATH" -helper"#
     );
 
     let with_env = config_text(
@@ -703,7 +703,7 @@ fn show_of_a_clean_launch_handles_a_leading_dash_command() {
             env_of(&[("HOME", "/h")]),
             with_env,
         )),
-        "command -p env -i K=v -helper"
+        "/usr/bin/env -i K=v -helper"
     );
 
     let single_dash = config_text("profiles:\n  p:\n    command: '-'\n    clean: true\n");
@@ -724,7 +724,7 @@ fn show_with_no_clean_flag_omits_env_i() {
         clean_fixture,
     );
     let text = expect_output(outcome);
-    assert_eq!(text, "command -p env ONLY=mine helper --go");
+    assert_eq!(text, "/usr/bin/env ONLY=mine helper --go");
 }
 
 #[test]
@@ -1280,7 +1280,7 @@ fn show_renders_env_and_command_as_one_env_command() {
     );
     let text = expect_output(outcome);
     assert_eq!(
-        text, "command -p env EDITOR=nvim TOKEN='a b$c' claude --model sonnet 'arg two'",
+        text, "/usr/bin/env EDITOR=nvim TOKEN='a b$c' claude --model sonnet 'arg two'",
         "unexpected show rendering:\n{text}"
     );
 }
@@ -1372,7 +1372,7 @@ fn show_reaches_a_profile_named_like_a_reserved_verb() {
         shadow_config,
     );
     let text = expect_output(outcome);
-    assert_eq!(text, "command -p env FROM_PROFILE=yes path-agent");
+    assert_eq!(text, "/usr/bin/env FROM_PROFILE=yes path-agent");
 }
 
 #[test]
@@ -1514,7 +1514,7 @@ fn show_reflects_pass_through_args_both_spellings() {
         let text = expect_output(outcome);
         assert_eq!(
             text,
-            "command -p env EDITOR=nvim TOKEN='a b$c' claude --model sonnet 'arg two' --model haiku",
+            "/usr/bin/env EDITOR=nvim TOKEN='a b$c' claude --model sonnet 'arg two' --model haiku",
             "{invocation:?} show should append the pass-through args, quoted, got:\n{text}"
         );
     }
@@ -1605,7 +1605,7 @@ fn show_of_a_child_renders_the_resolved_env_and_command() {
     let text = expect_output(outcome);
     assert_eq!(
         text,
-        "command -p env ACME_ENDPOINT=http://localhost:9000 ACME_MODEL=large \
+        "/usr/bin/env ACME_ENDPOINT=http://localhost:9000 ACME_MODEL=large \
          acme-agent --mode careful",
         "show should render the resolved profile, got:\n{text}"
     );
@@ -1641,7 +1641,7 @@ fn show_of_an_alias_puts_inherited_args_before_the_pass_through() {
     let text = expect_output(outcome);
     assert_eq!(
         text,
-        "command -p env ACME_ENDPOINT=http://localhost:9000 ACME_MODEL=small \
+        "/usr/bin/env ACME_ENDPOINT=http://localhost:9000 ACME_MODEL=small \
          acme-agent --mode fast --yes --session s1",
         "got:\n{text}"
     );
@@ -1656,7 +1656,7 @@ fn show_of_a_clean_child_is_an_env_command() {
     );
     assert_eq!(
         expect_output(outcome),
-        "command -p env -i ACME_MODEL=small acme-sealed"
+        "/usr/bin/env -i ACME_MODEL=small acme-sealed"
     );
 }
 
