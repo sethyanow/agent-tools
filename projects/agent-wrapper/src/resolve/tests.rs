@@ -300,6 +300,7 @@ fn expect_write(outcome: Outcome) -> (std::path::PathBuf, String, bool) {
             path,
             contents,
             force,
+            ..
         } => (path, contents, force),
         other => panic!("expected Outcome::WriteFile, got {other:?}"),
     }
@@ -352,6 +353,33 @@ fn init_aborts_when_config_already_exists() {
     assert!(
         message.contains("`agent-wrapper init --force`"),
         "message should give the full copy-pasteable command, got: {message}"
+    );
+}
+
+#[test]
+fn init_hints_repeat_the_config_flag() {
+    let custom = &["agent-wrapper", "--config", "/tmp/my config.yaml"][..];
+
+    let existing = resolve(
+        argv(&[custom, &["init"]].concat()),
+        env_of(&[("HOME", "/h")]),
+        config_text("profiles:\n"),
+    );
+    let (message, _) = expect_error(existing);
+    assert!(
+        message.contains("`agent-wrapper --config '/tmp/my config.yaml' init --force`"),
+        "got: {message}"
+    );
+
+    let missing = resolve(
+        argv(&[custom, &["list"]].concat()),
+        env_of(&[("HOME", "/h")]),
+        no_config,
+    );
+    let (message, _) = expect_error(missing);
+    assert!(
+        message.contains("`agent-wrapper --config '/tmp/my config.yaml' init`"),
+        "got: {message}"
     );
 }
 

@@ -16,11 +16,12 @@ fn main() {
 #[cfg(unix)]
 fn main() {
     use std::io::{ErrorKind, Write};
+    use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::process::CommandExt;
     use std::process::exit;
 
     use agent_wrapper::Config;
-    use resolve::{EXIT_FAILURE, EXIT_USAGE, Outcome, config_exists_message, resolve};
+    use resolve::{EXIT_FAILURE, EXIT_USAGE, Outcome, resolve};
 
     // `args()` and `vars()` panic on input that is not UTF-8.
     let outcome = resolve(std::env::args_os(), std::env::vars_os(), Config::load);
@@ -43,6 +44,7 @@ fn main() {
             path,
             contents,
             force,
+            exists_message,
         } => {
             // A file in place of a parent folder also reports `AlreadyExists`,
             // which `--force` cannot fix.
@@ -53,19 +55,18 @@ fn main() {
                 }
             }
             let write = || -> std::io::Result<()> {
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).mode(0o600);
                 if force {
-                    std::fs::write(&path, contents)
+                    options.create(true).truncate(true);
                 } else {
-                    let mut file = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&path)?;
-                    file.write_all(contents.as_bytes())
+                    options.create_new(true);
                 }
+                options.open(&path)?.write_all(contents.as_bytes())
             };
             if let Err(err) = write() {
                 if err.kind() == ErrorKind::AlreadyExists {
-                    eprintln!("{}", config_exists_message(&path));
+                    eprintln!("{exists_message}");
                     exit(EXIT_USAGE);
                 }
                 eprintln!("cannot write config to {}: {err}", path.display());

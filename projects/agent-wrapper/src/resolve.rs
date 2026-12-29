@@ -15,13 +15,6 @@ use crate::shell;
 pub const EXIT_FAILURE: i32 = 1;
 pub const EXIT_USAGE: i32 = 2;
 
-pub fn config_exists_message(path: &Path) -> String {
-    format!(
-        "config already exists at {}\nuse `agent-wrapper init --force` to overwrite it",
-        path.display()
-    )
-}
-
 #[derive(Debug)]
 pub enum Outcome {
     Launch {
@@ -33,6 +26,7 @@ pub enum Outcome {
         path: PathBuf,
         contents: String,
         force: bool,
+        exists_message: String,
     },
     Error {
         message: String,
@@ -51,15 +45,6 @@ fn is_missing(err: &ConfigError) -> bool {
     matches!(err, ConfigError::Read { source, .. } if source.kind() == ErrorKind::NotFound)
 }
 
-fn config_error(err: &ConfigError) -> Outcome {
-    let advice = match err {
-        ConfigError::NoLocation => "; pass --config <PATH>",
-        _ if is_missing(err) => "\nrun `agent-wrapper init` to create one",
-        _ => "",
-    };
-    usage_error(format!("{err}{advice}"))
-}
-
 struct ConfigSource<'a, L> {
     flag: Option<PathBuf>,
     env: &'a Env,
@@ -70,16 +55,34 @@ impl<L> ConfigSource<'_, L>
 where
     L: FnOnce(&Path) -> Result<Config, ConfigError>,
 {
+    fn init_command(&self) -> String {
+        match &self.flag {
+            Some(path) => format!(
+                "agent-wrapper --config {} init",
+                shell::quote(&path.to_string_lossy())
+            ),
+            None => "agent-wrapper init".to_string(),
+        }
+    }
+
     fn locate(self) -> Result<(PathBuf, L), Outcome> {
         match self.flag.map_or_else(|| config_path(self.env), Ok) {
             Ok(path) => Ok((path, self.load)),
-            Err(err) => Err(config_error(&err)),
+            Err(err) => Err(usage_error(format!("{err}; pass --config <PATH>"))),
         }
     }
 
     fn load(self) -> Result<Config, Outcome> {
+        let init_command = self.init_command();
         let (path, load) = self.locate()?;
-        load(&path).map_err(|err| config_error(&err))
+        load(&path).map_err(|err| {
+            let advice = if is_missing(&err) {
+                format!("\nrun `{init_command}` to create one")
+            } else {
+                String::new()
+            };
+            usage_error(format!("{err}{advice}"))
+        })
     }
 }
 
@@ -275,7 +278,12 @@ fn init_config(
     force: bool,
     source: ConfigSource<impl FnOnce(&Path) -> Result<Config, ConfigError>>,
 ) -> Result<Outcome, Outcome> {
+    let init_command = source.init_command();
     let (path, load) = source.locate()?;
+    let exists_message = format!(
+        "config already exists at {}\nuse `{init_command} --force` to overwrite it",
+        path.display()
+    );
     if !force {
         match load(&path) {
             Err(err) if is_missing(&err) => {}
@@ -285,13 +293,14 @@ fn init_config(
                     path.display()
                 )));
             }
-            Ok(_) | Err(_) => return Err(usage_error(config_exists_message(&path))),
+            Ok(_) | Err(_) => return Err(usage_error(exists_message)),
         }
     }
     Ok(Outcome::WriteFile {
         path,
         contents: init::template().to_string(),
         force,
+        exists_message,
     })
 }
 
