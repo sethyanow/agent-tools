@@ -339,6 +339,7 @@ struct DryRun<'a> {
     env: &'a BTreeMap<String, String>,
     command: String,
     args: Vec<String>,
+    clean: bool,
     extends: Option<&'a str>,
 }
 
@@ -362,6 +363,7 @@ fn show_profile(
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect(),
+        clean: profile.clean,
         extends: profile.extends.as_deref(),
     };
 
@@ -377,13 +379,13 @@ fn show_profile(
             "'{name}' is not a portable variable name"
         )));
     }
-    if !profile.clean && dry_run.env.is_empty() {
+    if !dry_run.clean && dry_run.env.is_empty() {
         return Ok(Outcome::Output(command_line(&dry_run)));
     }
-    let inherits_path = profile.clean
+    let inherits_path = dry_run.clean
         && plan.env.contains_key(OsStr::new("PATH"))
         && !profile.env.contains_key("PATH");
-    env_command_line(&dry_run, profile.clean, inherits_path).map(Outcome::Output)
+    env_command_line(&dry_run, inherits_path).map(Outcome::Output)
 }
 
 fn show_error(reason: &str) -> Outcome {
@@ -393,7 +395,7 @@ fn show_error(reason: &str) -> Outcome {
     ))
 }
 
-fn env_command_line(dry_run: &DryRun, clean: bool, inherits_path: bool) -> Result<String, Outcome> {
+fn env_command_line(dry_run: &DryRun, inherits_path: bool) -> Result<String, Outcome> {
     // `env` takes every word with a `=` before the command as a variable, and
     // has no way to mark where the command starts.
     if dry_run.command.contains('=') {
@@ -405,7 +407,7 @@ fn env_command_line(dry_run: &DryRun, clean: bool, inherits_path: bool) -> Resul
     // `command -p` finds `env` on the system default path even when the
     // caller's PATH is restricted, while passing the caller's PATH through.
     let mut words = vec!["command -p env".to_string()];
-    if clean {
+    if dry_run.clean {
         words.push("-i".to_string());
         if inherits_path {
             words.push(r#"PATH="$PATH""#.to_string());

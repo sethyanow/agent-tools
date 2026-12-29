@@ -1962,6 +1962,7 @@ fn show_json_prints_env_command_args_and_parent() {
             "env": {"EDITOR": "nvim", "TOKEN": "a b$c"},
             "command": "claude",
             "args": ["--model", "sonnet", "arg two"],
+            "clean": false,
             "extends": null,
         })
     );
@@ -1976,7 +1977,7 @@ fn show_json_of_a_minimal_profile_has_empty_env_and_args() {
     );
     assert_eq!(
         expect_json(outcome),
-        json!({"env": {}, "command": "just-a-command", "args": [], "extends": null})
+        json!({"env": {}, "command": "just-a-command", "args": [], "clean": false, "extends": null})
     );
 }
 
@@ -2046,9 +2047,49 @@ fn show_json_of_a_clean_child_has_its_own_env_command_and_parent() {
             "env": {"ACME_MODEL": "small"},
             "command": "acme-sealed",
             "args": [],
+            "clean": true,
             "extends": "sealed",
         })
     );
+}
+
+#[test]
+fn show_json_reports_effective_clean_after_overrides_without_inherited_env() {
+    let caller_env = || env_of(&[("HOME", "/h"), ("PATH", "/bin"), ("SECRET", "hunter2")]);
+
+    for (invocation, expected_clean) in [
+        (&["agent-wrapper", "show", "--json", "cleaned"][..], true),
+        (
+            &["agent-wrapper", "--no-clean", "show", "--json", "cleaned"][..],
+            false,
+        ),
+        (&["agent-wrapper", "show", "--json", "dirty"][..], false),
+        (
+            &["agent-wrapper", "--clean", "show", "--json", "dirty"][..],
+            true,
+        ),
+    ] {
+        let json = expect_json(resolve(argv(invocation), caller_env(), clean_fixture));
+        assert_eq!(json["clean"], json!(expected_clean), "{invocation:?}");
+        assert_eq!(
+            json["env"],
+            json!({"ONLY": "mine"}),
+            "inherited env must not appear in show --json: {json}"
+        );
+    }
+
+    let overridden_child = expect_json(resolve(
+        argv(&[
+            "agent-wrapper",
+            "--no-clean",
+            "show",
+            "--json",
+            "sealed-child",
+        ]),
+        caller_env(),
+        extends_config,
+    ));
+    assert_eq!(overridden_child["clean"], json!(false));
 }
 
 #[test]
