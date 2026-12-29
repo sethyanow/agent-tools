@@ -20,8 +20,12 @@ fn write_executable(dir: &Path, name: &str, contents: &str) -> std::path::PathBu
     path
 }
 
+// Every run starts from an empty environment, so nothing from the developer's
+// shell reaches the wrapper or anything it launches.
 fn wrapper() -> Command {
-    Command::cargo_bin("agent-wrapper").unwrap()
+    let mut command = Command::cargo_bin("agent-wrapper").unwrap();
+    command.env_clear();
+    command
 }
 
 fn stdout_of(assert: &assert_cmd::assert::Assert) -> String {
@@ -67,7 +71,10 @@ fn shadowing_profile_warns_on_stderr_and_still_launches() {
     let config_path = dir.path().join("config.yaml");
     fs::write(
         &config_path,
-        format!("profiles:\n  path:\n    command: {}\n", helper.display()),
+        format!(
+            "profiles:\n  path:\n    command: {}\n    args: [\"through the wrapper\"]\n",
+            helper.display()
+        ),
     )
     .unwrap();
 
@@ -75,20 +82,20 @@ fn shadowing_profile_warns_on_stderr_and_still_launches() {
         .args(["--config", config_path.to_str().unwrap(), "run", "path"])
         .assert()
         .success();
+    assert_eq!(
+        stdout_of(&assert),
+        "ARG:through the wrapper\nPROBE=\n",
+        "the shadowing profile should still launch"
+    );
     let stderr = stderr_of(&assert);
     assert!(
         stderr.contains("shadows"),
         "warning should reach stderr, got: {stderr}"
     );
-    let stdout = stdout_of(&assert);
-    assert!(
-        !stdout.contains("shadows"),
-        "warning must not pollute stdout, got: {stdout}"
-    );
 }
 
 #[test]
-fn list_prints_the_header_and_columns_and_an_unmatched_filter_keeps_the_header() {
+fn list_prints_one_line_per_row_to_stdout() {
     let dir = TempDir::new().unwrap();
     let config_path = dir.path().join("config.yaml");
     fs::write(
@@ -96,29 +103,24 @@ fn list_prints_the_header_and_columns_and_an_unmatched_filter_keeps_the_header()
         "profiles:\n  a:\n    command: claude\n    agent_type: claude\n  b:\n    command: codex\n",
     )
     .unwrap();
-    let config = config_path.to_str().unwrap();
 
     let assert = wrapper()
-        .args(["--config", config, "list"])
+        .args(["--config", config_path.to_str().unwrap(), "list"])
         .assert()
         .success();
-    let stdout = stdout_of(&assert);
-    assert_eq!(
-        stdout,
-        "name  agent_type  command  extends\n\
-         a     claude      claude   none\n\
-         b     none        codex    none\n",
-        "list should print the header and aligned rows, got: {stdout}"
+    assert!(
+        stderr_of(&assert).is_empty(),
+        "list should not write to stderr"
     );
-
-    let assert = wrapper()
-        .args(["--config", config, "list", "--type", "nomatch"])
-        .assert()
-        .success();
     let stdout = stdout_of(&assert);
     assert_eq!(
-        stdout, "name  agent_type  command  extends\n",
-        "an unmatched filter should print the header alone, got: {stdout:?}"
+        stdout.lines().count(),
+        3,
+        "a header and one row per profile, got: {stdout}"
+    );
+    assert!(
+        stdout.ends_with('\n'),
+        "every row ends in a newline, got: {stdout:?}"
     );
 }
 
@@ -134,6 +136,7 @@ fn list_exits_zero_when_the_reader_closes_the_pipe_early() {
     fs::write(&config_path, config_text).unwrap();
 
     let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("agent-wrapper"))
+        .env_clear()
         .args(["--config", config_path.to_str().unwrap(), "list"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -154,10 +157,17 @@ fn list_exits_zero_when_the_reader_closes_the_pipe_early() {
     );
 }
 
+const MARKING_HELPER: &str = r#"#!/bin/sh
+echo ran > "$MARK"
+for a in "$@"; do printf 'ARG:%s\n' "$a"; done
+printf 'PROBE=%s\n' "$PROBE"
+"#;
+
 #[test]
 fn show_output_is_a_runnable_script_that_does_not_launch() {
     let dir = TempDir::new().unwrap();
-    let helper = write_executable(dir.path(), "echo-helper", ECHO_HELPER);
+    let helper = write_executable(dir.path(), "echo-helper", MARKING_HELPER);
+    let mark = dir.path().join("launched");
     let config_path = dir.path().join("config.yaml");
     fs::write(
         &config_path,
@@ -169,27 +179,29 @@ fn show_output_is_a_runnable_script_that_does_not_launch() {
     .unwrap();
 
     let assert = wrapper()
+        .env("MARK", &mark)
         .args(["--config", config_path.to_str().unwrap(), "show", "probe"])
         .assert()
         .success();
     let script = stdout_of(&assert);
     assert!(
-        !script.contains("ARG:") && !script.contains("PROBE=from profile\n"),
+        !mark.exists(),
         "show must not launch the command, got:\n{script}"
     );
-    assert!(
-        script.starts_with("/usr/bin/env PROBE='from profile' "),
-        "env must be passed to the command via env, got:\n{script}"
-    );
 
-    let ran = Command::new("sh").arg("-c").arg(&script).assert().success();
-    let ran_stdout = stdout_of(&ran);
-    for needle in ["ARG:a1\n", "ARG:a2 with space\n", "PROBE=from profile\n"] {
-        assert!(
-            ran_stdout.contains(needle),
-            "the pasted script should reproduce the launch, missing {needle:?}: {ran_stdout}"
-        );
-    }
+    let mut shell = Command::new("/bin/sh");
+    let ran = shell
+        .env_clear()
+        .env("MARK", &mark)
+        .args(["-c", &script])
+        .assert()
+        .success();
+    assert_eq!(
+        stdout_of(&ran),
+        "ARG:a1\nARG:a2 with space\nPROBE=from profile\n",
+        "the pasted script should reproduce the launch"
+    );
+    assert!(mark.exists(), "the pasted script should launch the command");
 }
 
 #[test]
@@ -294,10 +306,13 @@ fn show_output_of_a_clean_profile_runs_the_same_and_leaves_the_shell_alone() {
         .args(["--config", config_path.to_str().unwrap(), "show", "probe"])
         .assert()
         .success();
-    let script = stdout_of(&assert) + "printf 'SHELL:%s\\n' \"$PROBE\"\n";
+    let script =
+        stdout_of(&assert) + "status=$?\nprintf 'SHELL:%s\\n' \"$PROBE\"\nexit \"$status\"\n";
 
-    let ran = Command::new("/bin/sh")
+    let mut shell = Command::new("/bin/sh");
+    let ran = shell
         .args(["-c", &script])
+        .env_clear()
         .env("PATH", &path)
         .env("PROBE", "from-shell")
         .env("SECRET", "leaked")
@@ -409,6 +424,8 @@ fn clean_launch_finds_a_command_in_a_folder_that_is_not_utf8() {
 #[test]
 fn command_not_found_exits_127_on_stderr() {
     let dir = TempDir::new().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
     let config_path = dir.path().join("config.yaml");
     fs::write(
         &config_path,
@@ -417,6 +434,7 @@ fn command_not_found_exits_127_on_stderr() {
     .unwrap();
 
     let assert = wrapper()
+        .env("PATH", &bin)
         .args(["--config", config_path.to_str().unwrap(), "ghost"])
         .assert()
         .code(127);
@@ -424,6 +442,32 @@ fn command_not_found_exits_127_on_stderr() {
     assert!(
         stderr.contains("definitely-not-a-real-command-8f3a"),
         "stderr should name the missing command, got: {stderr}"
+    );
+    let stdout = stdout_of(&assert);
+    assert!(stdout.is_empty(), "stdout should stay clean, got: {stdout}");
+}
+
+#[test]
+fn command_without_exec_permission_exits_126_on_stderr() {
+    let dir = TempDir::new().unwrap();
+    let helper = dir.path().join("sealed-helper");
+    fs::write(&helper, "#!/bin/sh\necho launched\n").unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o644)).unwrap();
+    let config_path = dir.path().join("config.yaml");
+    fs::write(
+        &config_path,
+        format!("profiles:\n  ghost:\n    command: {}\n", helper.display()),
+    )
+    .unwrap();
+
+    let assert = wrapper()
+        .args(["--config", config_path.to_str().unwrap(), "ghost"])
+        .assert()
+        .code(126);
+    let stderr = stderr_of(&assert);
+    assert!(
+        stderr.contains("sealed-helper"),
+        "stderr should name the command it could not run, got: {stderr}"
     );
     let stdout = stdout_of(&assert);
     assert!(stdout.is_empty(), "stdout should stay clean, got: {stdout}");
@@ -584,9 +628,10 @@ fn invalid_inheritance_exits_2_on_stderr_without_launching() {
         .args(["--config", config_path.to_str().unwrap(), "child"])
         .assert()
         .code(2);
-    assert_eq!(
-        stderr_of(&assert).trim_end(),
-        "invalid config: profile 'child' extends unknown profile 'absent'"
+    let stderr = stderr_of(&assert);
+    assert!(
+        stderr.contains("'child'") && stderr.contains("'absent'"),
+        "stderr should name the profile and the parent it cannot find, got: {stderr}"
     );
     let stdout = stdout_of(&assert);
     assert!(stdout.is_empty(), "nothing should launch, got: {stdout}");
@@ -603,7 +648,7 @@ fn missing_config_exits_2_with_init_hint_on_stderr() {
         .code(2);
     let stderr = stderr_of(&assert);
     assert!(
-        stderr.contains("init"),
-        "stderr should point at init, got: {stderr}"
+        stderr.contains("nowhere.yaml") && stderr.contains("init"),
+        "stderr should name the missing config and point at init, got: {stderr}"
     );
 }

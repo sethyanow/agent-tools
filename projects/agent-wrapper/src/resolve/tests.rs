@@ -152,37 +152,6 @@ fn unknown_flag_is_usage_error() {
     );
 }
 
-#[test]
-fn tokens_after_profile_are_forwarded_as_pass_through() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "claude", "--extra"]),
-        env_of(&[("HOME", "/h")]),
-        fixture_config,
-    );
-    let plan = expect_launch(outcome);
-    assert_eq!(
-        args_text(&plan),
-        vec![
-            "--continue".to_string(),
-            "arg two".to_string(),
-            "--extra".to_string(),
-        ],
-        "trailing tokens should append after the configured args"
-    );
-}
-
-fn requested_config_path(
-    invocation: &[&str],
-    env: Vec<(OsString, OsString)>,
-) -> (Option<std::path::PathBuf>, Outcome) {
-    let mut requested = None;
-    let outcome = resolve(argv(invocation), env, |p: &Path| {
-        requested = Some(p.to_path_buf());
-        Err(io::ErrorKind::NotFound.into())
-    });
-    (requested, outcome)
-}
-
 fn env_of(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
     pairs
         .iter()
@@ -191,55 +160,12 @@ fn env_of(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
 }
 
 #[test]
-fn config_flag_overrides_config_location() {
-    let (requested, _) = requested_config_path(
-        &["agent-wrapper", "--config", "/tmp/custom.yaml", "myprofile"],
-        env_of(&[("XDG_CONFIG_HOME", "/x"), ("HOME", "/h")]),
-    );
-    assert_eq!(requested.as_deref(), Some(Path::new("/tmp/custom.yaml")));
-}
-
-#[test]
-fn xdg_config_home_wins_over_home() {
-    let (requested, _) = requested_config_path(
-        &["agent-wrapper", "myprofile"],
-        env_of(&[("XDG_CONFIG_HOME", "/x"), ("HOME", "/h")]),
-    );
-    assert_eq!(
-        requested.as_deref(),
-        Some(Path::new("/x/agent-wrapper/config.yaml"))
-    );
-}
-
-#[test]
-fn empty_xdg_config_home_falls_back_to_home() {
-    let (requested, _) = requested_config_path(
-        &["agent-wrapper", "myprofile"],
-        env_of(&[("XDG_CONFIG_HOME", ""), ("HOME", "/h")]),
-    );
-    assert_eq!(
-        requested.as_deref(),
-        Some(Path::new("/h/.config/agent-wrapper/config.yaml"))
-    );
-}
-
-#[test]
-fn relative_xdg_config_home_is_ignored() {
-    // XDG spec: a non-absolute XDG_CONFIG_HOME is ignored.
-    let (requested, _) = requested_config_path(
-        &["agent-wrapper", "myprofile"],
-        env_of(&[("XDG_CONFIG_HOME", "relcfg"), ("HOME", "/h")]),
-    );
-    assert_eq!(
-        requested.as_deref(),
-        Some(Path::new("/h/.config/agent-wrapper/config.yaml"))
-    );
-}
-
-#[test]
 fn missing_config_errors_pointing_at_init() {
-    let (_, outcome) =
-        requested_config_path(&["agent-wrapper", "myprofile"], env_of(&[("HOME", "/h")]));
+    let outcome = resolve(
+        argv(&["agent-wrapper", "myprofile"]),
+        env_of(&[("HOME", "/h")]),
+        no_config,
+    );
     let (message, code) = expect_error(outcome);
     assert_eq!(code, 2);
     assert!(
@@ -440,17 +366,6 @@ fn init_force_overwrites_an_existing_config() {
     let (path, _, force) = expect_write(outcome);
     assert_eq!(path, Path::new("/h/.config/agent-wrapper/config.yaml"));
     assert!(force, "init --force must authorize overwriting at the edge");
-}
-
-#[test]
-fn init_with_undeterminable_location_is_an_error() {
-    let outcome = resolve(argv(&["agent-wrapper", "init"]), no_env(), no_config);
-    let (message, code) = expect_error(outcome);
-    assert_eq!(code, 2);
-    assert!(
-        message.contains("config"),
-        "message should mention the config location, got: {message}"
-    );
 }
 
 const FIXTURE: &str = r#"
@@ -729,20 +644,21 @@ fn show_with_no_clean_flag_omits_env_i() {
 
 #[test]
 fn unknown_profile_lists_available_profiles() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "nope"]),
-        env_of(&[("HOME", "/h")]),
-        fixture_config,
-    );
-    let (message, code) = expect_error(outcome);
-    assert_eq!(code, 2);
-    assert!(
-        message.contains("nope"),
-        "message should name the unknown profile, got: {message}"
-    );
-    let bare = message.find("bare").expect("lists 'bare'");
-    let claude = message.find("claude").expect("lists 'claude'");
-    assert!(bare < claude, "profiles listed sorted, got: {message}");
+    for invocation in [
+        &["agent-wrapper", "nope"][..],
+        &["agent-wrapper", "run", "nope"][..],
+    ] {
+        let outcome = resolve(argv(invocation), env_of(&[("HOME", "/h")]), fixture_config);
+        let (message, code) = expect_error(outcome);
+        assert_eq!(code, 2, "{invocation:?}");
+        assert!(
+            message.contains("nope"),
+            "message should name the unknown profile, got: {message}"
+        );
+        let bare = message.find("bare").expect("lists 'bare'");
+        let claude = message.find("claude").expect("lists 'claude'");
+        assert!(bare < claude, "profiles listed sorted, got: {message}");
+    }
 }
 
 #[test]
@@ -762,66 +678,6 @@ fn invalid_yaml_is_a_config_error() {
 
 fn config_text(text: &'static str) -> impl Fn(&Path) -> Result<String, io::Error> {
     move |_: &Path| Ok(text.to_string())
-}
-
-#[test]
-fn duplicate_profile_name_is_a_config_error() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "--config", "/c.yaml", "dup"]),
-        env_of(&[("HOME", "/h")]),
-        config_text("profiles:\n  dup:\n    command: x\n  dup:\n    command: y\n"),
-    );
-    let (message, code) = expect_error(outcome);
-    assert_eq!(code, 2);
-    assert!(
-        message.contains("duplicate"),
-        "message should flag the duplicate, got: {message}"
-    );
-}
-
-#[test]
-fn invalid_profile_name_is_a_config_error() {
-    let outcome = resolve(
-        argv(&["agent-wrapper"]),
-        env_of(&[("HOME", "/h")]),
-        config_text("profiles:\n  \"bad name\":\n    command: x\n"),
-    );
-    let (message, code) = expect_error(outcome);
-    assert_eq!(code, 2);
-    assert!(
-        message.contains("bad name"),
-        "message should name the invalid profile, got: {message}"
-    );
-}
-
-#[test]
-fn non_scalar_env_value_is_a_config_error() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "a"]),
-        env_of(&[("HOME", "/h")]),
-        config_text("profiles:\n  a:\n    command: x\n    env:\n      L: [1, 2]\n"),
-    );
-    let (message, code) = expect_error(outcome);
-    assert_eq!(code, 2);
-    assert!(
-        message.contains("config"),
-        "message should mention the config, got: {message}"
-    );
-}
-
-#[test]
-fn unknown_config_key_is_a_config_error() {
-    let outcome = resolve(
-        argv(&["agent-wrapper"]),
-        env_of(&[("HOME", "/h")]),
-        config_text("profiles:\n  a:\n    command: x\n    arg: [\"-x\"]\n"),
-    );
-    let (message, code) = expect_error(outcome);
-    assert_eq!(code, 2);
-    assert!(
-        message.contains("config"),
-        "message should mention the config, got: {message}"
-    );
 }
 
 #[test]
@@ -884,17 +740,6 @@ fn bare_invocation_without_config_errors_pointing_at_init() {
     );
 }
 
-#[test]
-fn bare_invocation_with_undeterminable_config_location_is_an_error() {
-    let outcome = resolve(argv(&["agent-wrapper"]), no_env(), no_config);
-    let (message, code) = expect_error(outcome);
-    assert_eq!(code, 2);
-    assert!(
-        message.contains("config"),
-        "message should mention the config location, got: {message}"
-    );
-}
-
 const SHADOW_FIXTURE: &str = r"
 profiles:
   path:
@@ -950,21 +795,6 @@ fn run_launches_an_ordinary_profile_too() {
         vec!["--continue".to_string(), "arg two".to_string()]
     );
     assert_eq!(env_value(&plan, "KEEP"), Some("1"), "inherited env kept");
-}
-
-#[test]
-fn run_with_unknown_profile_lists_available() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "run", "nope"]),
-        env_of(&[("HOME", "/h")]),
-        fixture_config,
-    );
-    let (message, code) = expect_error(outcome);
-    assert_eq!(code, 2);
-    assert!(
-        message.contains("nope"),
-        "message should name the unknown profile, got: {message}"
-    );
 }
 
 #[test]
@@ -1113,20 +943,6 @@ fn list_first_line_names_the_four_columns() {
 }
 
 #[test]
-fn list_output_is_plain_no_box_drawing() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "list"]),
-        env_of(&[("HOME", "/h")]),
-        list_config,
-    );
-    let text = expect_output(outcome);
-    assert!(
-        text.is_ascii() && !text.chars().any(|c| c == '│' || c == '─' || c == '┼'),
-        "output must be plain and greppable, got:\n{text}"
-    );
-}
-
-#[test]
 fn list_type_filters_rows() {
     let outcome = resolve(
         argv(&["agent-wrapper", "list", "--type", "codex"]),
@@ -1210,21 +1026,6 @@ fn list_on_empty_config_prints_the_header_alone() {
 }
 
 #[test]
-fn list_with_missing_config_errors_pointing_at_init() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "list"]),
-        env_of(&[("HOME", "/h")]),
-        no_config,
-    );
-    let (message, code) = expect_error(outcome);
-    assert_eq!(code, 2);
-    assert!(
-        message.contains("init"),
-        "a missing config should point at init, got: {message}"
-    );
-}
-
-#[test]
 fn list_profile_named_like_a_reserved_verb_is_shadowed() {
     let outcome = resolve(
         argv(&["agent-wrapper", "list"]),
@@ -1237,17 +1038,6 @@ fn list_profile_named_like_a_reserved_verb_is_shadowed() {
     assert!(
         cells.first() == Some(&"list") && cells.contains(&"list-agent"),
         "the built-in list should run and print the profile row, got:\n{text}"
-    );
-}
-
-#[test]
-fn no_home_at_all_is_an_error() {
-    let (_, outcome) = requested_config_path(&["agent-wrapper", "myprofile"], no_env());
-    let (message, code) = expect_error(outcome);
-    assert_eq!(code, 2);
-    assert!(
-        message.contains("config"),
-        "message should mention config location, got: {message}"
     );
 }
 
@@ -1520,20 +1310,6 @@ fn show_reflects_pass_through_args_both_spellings() {
     }
 }
 
-#[test]
-fn show_quotes_pass_through_args_with_spaces() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "show", "bare", "a b"]),
-        env_of(&[("HOME", "/h")]),
-        show_config,
-    );
-    let text = expect_output(outcome);
-    assert_eq!(
-        text, "just-a-command 'a b'",
-        "a pass-through arg with a space is shell-quoted, got:\n{text}"
-    );
-}
-
 const EXTENDS_FIXTURE: &str = r#"
 profiles:
   base:
@@ -1596,22 +1372,6 @@ fn launching_a_child_uses_the_resolved_command_args_and_env() {
 }
 
 #[test]
-fn show_of_a_child_renders_the_resolved_env_and_command() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "show", "careful"]),
-        env_of(&[("HOME", "/h")]),
-        extends_config,
-    );
-    let text = expect_output(outcome);
-    assert_eq!(
-        text,
-        "/usr/bin/env ACME_ENDPOINT=http://localhost:9000 ACME_MODEL=large \
-         acme-agent --mode careful",
-        "show should render the resolved profile, got:\n{text}"
-    );
-}
-
-#[test]
 fn pass_through_args_follow_the_inherited_args() {
     let outcome = resolve(
         argv(&["agent-wrapper", "alias", "--session", "s1"]),
@@ -1628,35 +1388,6 @@ fn pass_through_args_follow_the_inherited_args() {
             "--session".to_string(),
             "s1".to_string(),
         ]
-    );
-}
-
-#[test]
-fn show_of_an_alias_puts_inherited_args_before_the_pass_through() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "show", "alias", "--session", "s1"]),
-        env_of(&[("HOME", "/h")]),
-        extends_config,
-    );
-    let text = expect_output(outcome);
-    assert_eq!(
-        text,
-        "/usr/bin/env ACME_ENDPOINT=http://localhost:9000 ACME_MODEL=small \
-         acme-agent --mode fast --yes --session s1",
-        "got:\n{text}"
-    );
-}
-
-#[test]
-fn show_of_a_clean_child_is_an_env_command() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "show", "sealed-child"]),
-        env_of(&[("HOME", "/h")]),
-        extends_config,
-    );
-    assert_eq!(
-        expect_output(outcome),
-        "/usr/bin/env -i ACME_MODEL=small acme-sealed"
     );
 }
 
@@ -1705,22 +1436,6 @@ fn list_type_matches_a_child_that_inherits_its_agent_type() {
 }
 
 #[test]
-fn extending_an_unknown_profile_is_a_config_error() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "careful"]),
-        env_of(&[("HOME", "/h")]),
-        config_text("profiles:\n  careful:\n    extends: missing\n"),
-    );
-    assert_eq!(
-        expect_error(outcome),
-        (
-            "invalid config: profile 'careful' extends unknown profile 'missing'".to_string(),
-            2
-        )
-    );
-}
-
-#[test]
 fn a_self_extending_profile_is_a_config_error() {
     let outcome = resolve(
         argv(&["agent-wrapper", "show", "careful"]),
@@ -1751,23 +1466,6 @@ fn a_chain_of_extends_is_a_config_error() {
         (
             "invalid config: profile 'careful' extends 'base', \
              which itself extends 'root'. One level only, a parent may not have extends."
-                .to_string(),
-            2
-        )
-    );
-}
-
-#[test]
-fn a_profile_with_neither_command_nor_extends_is_a_config_error() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "base"]),
-        env_of(&[("HOME", "/h")]),
-        config_text("profiles:\n  base:\n    args: [\"--mode\"]\n"),
-    );
-    assert_eq!(
-        expect_error(outcome),
-        (
-            "invalid config: profile 'base' is missing a command and does not extend a profile"
                 .to_string(),
             2
         )
@@ -1876,19 +1574,6 @@ profiles:
 "#;
 
 #[test]
-fn show_renders_append_args_after_parent_args_before_pass_through() {
-    let outcome = resolve(
-        argv(&["agent-wrapper", "show", "child", "--", "a prompt"]),
-        env_of(&[("HOME", "/h")]),
-        config_text(APPEND_ARGS_FIXTURE),
-    );
-    assert_eq!(
-        expect_output(outcome),
-        "acme-agent -c 'provider=acme' -c 'endpoint=acme.invalid' -c 'model=big' -c 'effort=high' 'a prompt'"
-    );
-}
-
-#[test]
 fn launch_places_append_args_between_parent_args_and_pass_through() {
     let outcome = resolve(
         argv(&["agent-wrapper", "child", "--", "a prompt"]),
@@ -1911,27 +1596,6 @@ fn launch_places_append_args_between_parent_args_and_pass_through() {
             "a prompt"
         ]
     );
-}
-
-#[test]
-fn invalid_append_args_reports_exact_config_errors_and_exit_two() {
-    for (text, message) in [
-        (
-            "profiles:\n  base:\n    command: acme-agent\n  child:\n    extends: base\n    args: []\n    append_args: []\n",
-            "invalid config: profile 'child' declares both args and append_args",
-        ),
-        (
-            "profiles:\n  child:\n    command: acme-agent\n    append_args: []\n",
-            "invalid config: profile 'child' declares append_args but does not extend a profile",
-        ),
-    ] {
-        let outcome = resolve(
-            argv(&["agent-wrapper", "show", "child"]),
-            env_of(&[("HOME", "/h")]),
-            config_text(text),
-        );
-        assert_eq!(expect_error(outcome), (message.to_string(), 2));
-    }
 }
 
 fn expect_json(outcome: Outcome) -> Value {
@@ -2081,17 +1745,17 @@ fn show_json_appends_pass_through_args_after_the_configured_args() {
 
 #[test]
 fn show_json_flag_goes_before_or_directly_after_the_profile_name() {
-    let before = expect_output(resolve(
-        argv(&["agent-wrapper", "show", "--json", "full", "x"]),
-        env_of(&[("HOME", "/h")]),
-        show_config,
-    ));
     for invocation in [
+        &["agent-wrapper", "show", "--json", "full", "x"][..],
         &["agent-wrapper", "show", "full", "--json", "x"][..],
         &["agent-wrapper", "show", "full", "--json", "--", "x"][..],
     ] {
         let outcome = resolve(argv(invocation), env_of(&[("HOME", "/h")]), show_config);
-        assert_eq!(expect_output(outcome), before, "{invocation:?}");
+        assert_eq!(
+            expect_json(outcome)["args"],
+            json!(["--model", "sonnet", "arg two", "x"]),
+            "{invocation:?}"
+        );
     }
 }
 

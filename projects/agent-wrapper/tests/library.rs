@@ -5,7 +5,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use agent_wrapper::{Config, ConfigError, Env, LaunchPlan, config_path};
@@ -147,8 +147,9 @@ fn a_caller_can_change_clean_for_one_launch() {
 
     assert_eq!(plan.command, "claude");
     assert_eq!(
-        plan.env.get(OsStr::new("PATH")),
-        setup.env.get(OsStr::new("PATH"))
+        plan.env.get(OsStr::new("INHERITED")),
+        setup.env.get(OsStr::new("INHERITED")),
+        "only a launch that is not clean keeps the caller's other variables"
     );
 }
 
@@ -157,15 +158,21 @@ fn the_library_starts_the_same_process_as_the_cli() {
     let setup = Setup::new();
     let not_utf8 = OsString::from_vec(vec![b'a', 0xfe]);
 
+    let mut cli_outputs = Vec::new();
     for profile in ["claude", "claude-continue", "claude-clean"] {
         let from_library = setup
             .plan(profile, std::slice::from_ref(&not_utf8))
             .to_command()
             .output()
             .unwrap();
+        assert!(
+            from_library.status.success(),
+            "{profile}: the library launch should succeed"
+        );
         let from_cli = setup.cli(&[OsStr::new(profile), &not_utf8]);
 
         assert_eq!(from_library.stdout, from_cli, "{profile}");
+        cli_outputs.push((profile, from_cli));
     }
 
     let expected = [
@@ -174,47 +181,33 @@ fn the_library_starts_the_same_process_as_the_cli() {
         b"MAX_THINKING_TOKENS:8192\nINHERITED:v\xff\n",
     ]
     .concat();
-    assert_eq!(
-        setup.cli(&[OsStr::new("claude-continue"), &not_utf8]),
-        expected
-    );
+    let (_, continuing) = cli_outputs
+        .iter()
+        .find(|(name, _)| *name == "claude-continue")
+        .unwrap();
+    assert_eq!(*continuing, expected, "claude-continue");
 }
 
 #[test]
-fn the_library_lists_the_same_profiles_as_the_cli() {
+fn list_json_reports_the_profiles_in_the_config_file() {
     let setup = Setup::new();
 
-    let from_library: Vec<Value> = setup
-        .config()
-        .profiles()
-        .iter()
-        .map(|(name, profile)| {
-            json!({
-                "name": name,
-                "agent_type": profile.agent_type,
-                "command": profile.command,
-                "extends": profile.extends,
-            })
-        })
-        .collect();
-
-    assert_eq!(setup.cli_json(&["list", "--json"]), json!(from_library));
     assert_eq!(
-        from_library[2],
-        json!({
-            "name": "claude-continue",
-            "agent_type": "claude",
-            "command": "claude",
-            "extends": "claude",
-        })
+        setup.cli_json(&["list", "--json"]),
+        json!([
+            {"name": "claude", "agent_type": "claude", "command": "claude", "extends": null},
+            {"name": "claude-clean", "agent_type": "claude", "command": "claude", "extends": "claude"},
+            {"name": "claude-continue", "agent_type": "claude", "command": "claude", "extends": "claude"},
+        ])
     );
 }
 
 #[test]
 fn a_missing_config_is_a_read_error_that_names_the_path() {
-    let path = Path::new("/nonexistent/config.yaml");
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("missing/config.yaml");
 
-    let err = Config::load(path).unwrap_err();
+    let err = Config::load(path.as_path()).unwrap_err();
 
     let ConfigError::Read {
         path: named,
@@ -223,11 +216,11 @@ fn a_missing_config_is_a_read_error_that_names_the_path() {
     else {
         panic!("expected a read error, got {err:?}");
     };
-    assert_eq!(named, path);
+    assert_eq!(named, &path);
     assert_eq!(source.kind(), ErrorKind::NotFound);
     assert_eq!(
         err.to_string(),
-        "no config found at /nonexistent/config.yaml"
+        format!("no config found at {}", path.display())
     );
 }
 
@@ -247,11 +240,16 @@ fn debug_output_names_env_variables_without_their_values() {
     setup.env.insert("TOKEN".into(), "inherited-secret".into());
     let plan = config.profiles()["p"].launch_plan(&[], &setup.env);
 
-    let printed = format!("{config:?} {plan:?}");
+    let config_debug = format!("{config:?}");
+    let plan_debug = format!("{plan:?}");
 
+    assert!(config_debug.contains("API_KEY"), "{config_debug}");
     assert!(
-        printed.contains("API_KEY") && printed.contains("TOKEN"),
-        "{printed}"
+        plan_debug.contains("API_KEY") && plan_debug.contains("TOKEN"),
+        "{plan_debug}"
     );
-    assert!(!printed.contains("secret"), "{printed}");
+    assert!(
+        !config_debug.contains("secret") && !plan_debug.contains("secret"),
+        "{config_debug} {plan_debug}"
+    );
 }
